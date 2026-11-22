@@ -60,6 +60,7 @@ function ToolButton({ e, active, onClick }: { e: Entry; active: boolean; onClick
     <button
       className="icon-btn"
       data-active={active}
+      data-tool={e.tool}
       title={`${e.label} (${e.key})`}
       aria-label={e.label}
       aria-pressed={active}

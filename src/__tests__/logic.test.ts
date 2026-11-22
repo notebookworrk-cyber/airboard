@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { bboxOf, eraseFromStroke, scaleObj, translateObj } from '../engine/geometry'
 import type { StrokeObj } from '../engine/types'
 import { normaliseBounds } from '../tracking/config'
-import { classify, GestureStabilizer, reachRegion, type HandFrame } from '../tracking/gestures'
+import { calibratePinch, classify, GestureStabilizer, reachRegion, type HandFrame } from '../tracking/gestures'
 import { ObservationBuffer } from '../tracking/interpolate'
 
 const P = (x: number, y: number) => ({ x, y, z: 0 })
@@ -76,6 +76,28 @@ describe('gesture stabiliser', () => {
     s.update('pinch')
     s.reset()
     expect(s.stable).toBe('none')
+  })
+})
+
+describe('pinch calibration', () => {
+  it('learns thresholds between a person’s closed and open pinch', () => {
+    const ratios = Array.from({ length: 60 }, (_, i) => (i < 30 ? 0.2 + (i % 3) * 0.01 : 0.62 + (i % 3) * 0.01))
+    const th = calibratePinch(ratios)!
+    expect(th.enter).toBeGreaterThan(0.2)
+    expect(th.enter).toBeLessThan(0.62)
+    expect(th.exit).toBeGreaterThan(th.enter)
+    expect(th.exit).toBeLessThanOrEqual(1.5)
+  })
+
+  it('refuses to calibrate a hand with no pinch/release spread', () => {
+    expect(calibratePinch(Array.from({ length: 60 }, () => 0.3))).toBeNull()
+    expect(calibratePinch([0.2, 0.8])).toBeNull()
+  })
+
+  it('honours custom thresholds in classification', () => {
+    const handFrame = hand(0.47, 0.3)
+    expect(classify(handFrame, false, { enter: 0.1, exit: 0.2 }).gesture).toBe('pinch')
+    expect(classify(handFrame, false, { enter: 0.01, exit: 0.02 }).gesture).not.toBe('pinch')
   })
 })
 

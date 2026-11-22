@@ -4,7 +4,7 @@ import type { Engine } from '../engine/Engine'
 import type { Background, Theme } from '../engine/types'
 import { bus } from '../tracking/bus'
 import { normaliseBounds, QUALITY_LABEL, saveTrackingConfig, type PerfMode, type Quality, type TrackingConfig } from '../tracking/config'
-import { classify, reachRegion, type HandFrame, type RawGesture } from '../tracking/gestures'
+import { calibratePinch, classify, reachRegion, type HandFrame, type RawGesture } from '../tracking/gestures'
 import { metrics, type MetricsSnapshot } from '../tracking/metrics'
 import type { BoardManager } from '../storage/boardManager'
 import type { BoardMeta } from '../storage/db'
@@ -22,12 +22,13 @@ interface SettingsProps {
   onConfig: (c: TrackingConfig) => void
   onClose: () => void
   onCalibrate: () => void
+  onCalibratePinch: () => void
   onBoards: () => void
   onHelp: () => void
   onTutorial: () => void
 }
 
-export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate, onBoards, onHelp, onTutorial }: SettingsProps) {
+export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate, onCalibratePinch, onBoards, onHelp, onTutorial }: SettingsProps) {
   const state = engine.getState()
   const [tab, setTab] = useState<'appearance' | 'hand' | 'system'>('appearance')
   const [hud, setHud] = useState(() => {
@@ -103,6 +104,7 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
                 </label>
                 <Toggle label="Mirror camera" checked={config.mirrored} onChange={(v) => patch({ mirrored: v })} />
                 <Toggle label="Dwell to click (hover 0.7 s)" checked={config.dwellClick} onChange={(v) => patch({ dwellClick: v })} />
+                <Toggle label="Reduce decorative motion" checked={config.reduceMotion} onChange={(v) => patch({ reduceMotion: v })} />
                 <Toggle label="Open-palm writing" checked={config.palmWriting} onChange={(v) => patch({ palmWriting: v })} />
                 <Toggle label="Double-thumb selection (experimental)" checked={config.doubleThumb} onChange={(v) => patch({ doubleThumb: v })} />
                 <Toggle label="Show landmarks in preview" checked={config.showLandmarks} onChange={(v) => patch({ showLandmarks: v })} />
@@ -137,6 +139,9 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
               <Section title="Calibration">
                 <button className="pill-btn primary" onClick={onCalibrate}>
                   <Icon name="hand" size={16} /> Calibrate camera & gestures
+                </button>
+                <button className="pill-btn" onClick={onCalibratePinch}>
+                  <Icon name="hand" size={16} /> {config.pinchCalibrated ? 'Recalibrate pinch' : 'Calibrate pinch only'}
                 </button>
                 <p className="hint">Saved on this device. You only need to redo it if the camera or your setup changes.</p>
                 <button className="pill-btn" onClick={onTutorial}>
@@ -271,15 +276,20 @@ type CalStep = 'bounds' | 'cursor' | RawGesture | 'done'
 const STEPS: Array<{ id: CalStep; title: string; hint: string }> = [
   { id: 'bounds', title: 'Define your reach', hint: 'Sweep your whole comfortable reach, not just inside the small box. A narrow sweep makes the cursor far too fast.' },
   { id: 'cursor', title: 'Test the cursor', hint: 'Move your index finger around. The dot should follow without lag. Adjust sensitivity later in Settings.' },
-  { id: 'pinch', title: 'Pinch', hint: 'Bring thumb and index together and release. A quick pinch is a click; holding it draws.' },
+  { id: 'pinch', title: 'Pinch', hint: 'Pinch thumb and index together, then open the hand. Repeat three times so we can learn your pinch range.' },
   { id: 'palm', title: 'Open palm', hint: 'Open all five fingers and hold for a moment. Only used if palm writing is enabled.' },
   { id: 'peace', title: 'Peace sign', hint: 'Extend index and middle, fold the others, and move your hand to pan the canvas.' },
   { id: 'none', title: 'Double thumb tap (optional)', hint: 'Tap your thumb toward the index knuckle twice quickly to select. The selection tool always works as a fallback.' },
   { id: 'done', title: 'Ready', hint: 'Calibration is saved on this device.' },
 ]
 
-export function CalibrationDialog({ config, onConfig, onClose }: { config: TrackingConfig; onConfig: (c: TrackingConfig) => void; onClose: () => void }) {
-  const [index, setIndex] = useState(0)
+export function CalibrationDialog({ config, onConfig, onClose, startStep = 'bounds' }: {
+  config: TrackingConfig
+  onConfig: (c: TrackingConfig) => void
+  onClose: () => void
+  startStep?: CalStep
+}) {
+  const [index, setIndex] = useState(() => Math.max(0, STEPS.findIndex((s) => s.id === startStep)))
   const [progress, setProgress] = useState(0)
   const [seen, setSeen] = useState(false)
   const local = useRef<TrackingConfig>({ ...config })
@@ -293,6 +303,7 @@ export function CalibrationDialog({ config, onConfig, onClose }: { config: Track
     let minY = 1
     let maxX = 0
     let maxY = 0
+    const ratios: number[] = []
     const off = bus.onFrame((f: HandFrame | null) => {
       if (step.id === 'bounds') {
         if (!f) return
@@ -327,7 +338,26 @@ export function CalibrationDialog({ config, onConfig, onClose }: { config: Track
       }
       if (step.id === 'done') return
       if (!f) return
-      const raw = classify(f, false).gesture
+      const th = { enter: local.current.pinchEnter, exit: local.current.pinchExit }
+      if (step.id === 'pinch') {
+        // Learn this person's actual pinch range rather than assuming a ratio.
+        ratios.push(classify(f, false, th).pinch)
+        if (ratios.length > 400) ratios.shift()
+        const sorted = [...ratios].sort((a, b) => a - b)
+        const low = sorted[Math.floor((sorted.length - 1) * 0.08)] ?? 0
+        const high = sorted[Math.floor((sorted.length - 1) * 0.92)] ?? 0
+        const spread = Math.min(1, Math.max(0, (high - low) / 0.6))
+        setProgress(Math.round(Math.min(1, ratios.length / 60) * spread * 100))
+        const cal = calibratePinch(ratios)
+        if (cal) {
+          local.current.pinchEnter = cal.enter
+          local.current.pinchExit = cal.exit
+          local.current.pinchCalibrated = true
+          setSeen(true)
+        }
+        return
+      }
+      const raw = classify(f, false, th).gesture
       frames++
       if (raw === step.id) hits++
       if (hits >= 6) setSeen(true)
@@ -375,10 +405,13 @@ export function CalibrationDialog({ config, onConfig, onClose }: { config: Track
             <div className="cal-progress wide"><i data-active={seen} style={{ width: `${seen ? 100 : progress}%` }} /></div>
           )}
           {seen && step.id !== 'done' && <p className="cal-ok"><Icon name="check" size={15} /> Detected</p>}
+          {step.id === 'pinch' && local.current.pinchCalibrated && (
+            <p className="hint">Learned pinch: close below {local.current.pinchEnter.toFixed(2)}, release above {local.current.pinchExit.toFixed(2)}.</p>
+          )}
         </div>
         <footer>
           <button className="pill-btn" onClick={onClose}>Cancel</button>
-          <button className="pill-btn primary" onClick={next} disabled={step.id === 'bounds' && !seen}>
+          <button className="pill-btn primary" onClick={next} disabled={(step.id === 'bounds' || step.id === 'pinch') && !seen}>
             {index === STEPS.length - 1 ? 'Save' : 'Next'}
           </button>
         </footer>
@@ -409,7 +442,7 @@ export function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
           <Icon name="close" size={14} />
         </button>
       </header>
-      {row('Hand tracking', `${m.trackFps.toFixed(1)} FPS`, m.trackFps >= 25)}
+      {row('Hand tracking', `${m.trackFps.toFixed(1)} FPS · min ${m.trackFpsMin.toFixed(1)}`, m.trackFps >= 25)}
       {row('Cursor render', `${m.cursorFps.toFixed(0)} FPS`, m.cursorFps >= 50)}
       {row('Canvas render', `${m.canvasFps.toFixed(0)} paints/s`)}
       <div className="metric-sub">
@@ -417,7 +450,7 @@ export function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
         {row('Paint cost*', `main ${m.mainPaintMs.toFixed(1)} · live ${m.livePaintMs.toFixed(1)} ms`)}
       </div>
       {row('Inference', `${m.inferMs.toFixed(1)} ms · p50 ${m.inferP50.toFixed(1)} · p95 ${m.inferP95.toFixed(1)}`)}
-      {row('Capture → detect*', `${m.detectMs.toFixed(0)} ms`)}
+      {row('Capture → detect*', `${m.detectMs.toFixed(0)} ms · p50 ${m.detectP50.toFixed(0)} · p95 ${m.detectP95.toFixed(0)}`)}
       {row('Cursor delay*', `${m.paintDelayMs.toFixed(0)} ms`)}
       {row('Dropped', String(m.dropped))}
       {row('Confidence', m.confidence.toFixed(2))}

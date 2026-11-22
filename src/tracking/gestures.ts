@@ -55,13 +55,37 @@ export interface Classification {
   pinch: number
 }
 
-export function classify(f: HandFrame, wasPinching: boolean): Classification {
+export interface PinchThresholds {
+  enter: number
+  exit: number
+}
+
+export const DEFAULT_PINCH: PinchThresholds = { enter: PINCH_ENTER, exit: PINCH_EXIT }
+
+/**
+ * Learn pinch thresholds from a real pinch/release exercise. Percentiles make
+ * the result robust to a single tracking spike; the absolute ratio varies a lot
+ * between people, camera distances and hand orientation.
+ */
+export function calibratePinch(ratios: number[]): PinchThresholds | null {
+  if (ratios.length < 24) return null
+  const sorted = [...ratios].sort((a, b) => a - b)
+  const q = (p: number) => sorted[Math.floor((sorted.length - 1) * p)]
+  const low = q(0.08)
+  const high = q(0.92)
+  if (high - low < 0.12) return null
+  const enter = Math.max(0.08, Math.min(0.9, low + (high - low) * 0.28))
+  const exit = Math.max(enter + 0.05, Math.min(1.5, low + (high - low) * 0.62))
+  return { enter: Number(enter.toFixed(3)), exit: Number(exit.toFixed(3)) }
+}
+
+export function classify(f: HandFrame, wasPinching: boolean, th: PinchThresholds = DEFAULT_PINCH): Classification {
   const { lm, vw, vh } = f
   const d = (a: number, b: number) => Math.hypot((lm[a].x - lm[b].x) * vw, (lm[a].y - lm[b].y) * vh)
   const size = Math.max(d(WRIST, MIDDLE_MCP), 1e-6)
   const pinch = d(THUMB_TIP, INDEX_TIP) / size
 
-  if (pinch < (wasPinching ? PINCH_EXIT : PINCH_ENTER)) return { gesture: 'pinch', pinch }
+  if (pinch < (wasPinching ? th.exit : th.enter)) return { gesture: 'pinch', pinch }
 
   const ext = (tip: number, pip: number) => d(tip, WRIST) > d(pip, WRIST) * 1.1
   const index = ext(INDEX_TIP, INDEX_PIP)
@@ -227,6 +251,7 @@ export class GestureController {
   private pinchRearmAt = 0
   private lastHit: Pt = { x: 0, y: 0 }
   private lastPinchRatio = 0
+  private lastContactRatio = 0
   private lastUiLabel = ''
   private hud: HTMLDivElement | null = null
   private hudAt = 0
@@ -322,8 +347,14 @@ export class GestureController {
 
     this.detectThumb(frame, t, cur)
 
-    const classified = classify(frame, this.stab.stable === 'pinch')
+    const classified = classify(frame, this.stab.stable === 'pinch', {
+      enter: this.config.pinchEnter,
+      exit: this.config.pinchExit,
+    })
     this.lastPinchRatio = classified.pinch
+    const dist = (a: number, b: number) =>
+      Math.hypot((frame.lm[a].x - frame.lm[b].x) * frame.vw, (frame.lm[a].y - frame.lm[b].y) * frame.vh)
+    this.lastContactRatio = dist(THUMB_TIP, INDEX_TIP) / Math.max(1e-6, dist(INDEX_MCP, INDEX_PIP))
     let gesture = classified.gesture
     // A held pose that never opens would otherwise never produce another edge.
     if (t < this.pinchRearmAt && gesture === 'pinch') gesture = 'none'
@@ -610,7 +641,8 @@ export class GestureController {
     const label = (el: HTMLElement | null) => el?.getAttribute('aria-label') || el?.tagName?.toLowerCase() || '—'
     this.hud.textContent = [
       `state   ${this.state} / ${this.stab.stable}`,
-      `pinch   ${this.lastPinchRatio.toFixed(2)}  (enter ${PINCH_ENTER}, exit ${PINCH_EXIT})`,
+      `pinch   ${this.lastPinchRatio.toFixed(2)}  (enter ${this.config.pinchEnter.toFixed(2)}, exit ${this.config.pinchExit.toFixed(2)})`,
+      `contact ${this.lastContactRatio.toFixed(2)}  (tip gap / index segment)`,
       `cursor  ${Math.round(this.lastHit.x)}, ${Math.round(this.lastHit.y)}`,
       `target  ${label(this.uiEl)}`,
       ...this.debugLog.map((s) => `  ${s}`),

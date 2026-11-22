@@ -7,6 +7,8 @@ export interface MetricsSnapshot {
   cameraFps: number
   /** Real inference rate: successful detectForVideo calls/s. Never includes interpolation or rAF. */
   trackFps: number
+  /** Lowest 1-second inference window in the recent history. */
+  trackFpsMin: number
   /** Actual cursor canvas paints/s. */
   cursorFps: number
   /** Actual committed-canvas paints/s (main + live). Zero while idle is correct. */
@@ -20,6 +22,8 @@ export interface MetricsSnapshot {
   dropped: number
   /** Estimate: age of the presented camera frame + inference time. */
   detectMs: number
+  detectP50: number
+  detectP95: number
   /** Estimate: observation timestamp to cursor paint, i.e. the interpolation delay. */
   paintDelayMs: number
   confidence: number
@@ -49,6 +53,8 @@ class Metrics {
   private canvasPaints = 0
   private droppedFrames = 0
   private infer: number[] = []
+  private detectSamples: number[] = []
+  private trackWindows: number[] = []
   private mainMs = 0
   private liveMs = 0
   private cursorMs = 0
@@ -86,6 +92,8 @@ class Metrics {
     this.infer.push(ms)
     if (this.infer.length > 240) this.infer.shift()
     const total = captureAgeMs + ms
+    this.detectSamples.push(total)
+    if (this.detectSamples.length > 240) this.detectSamples.shift()
     this.detect = this.detect ? this.detect * 0.85 + total * 0.15 : total
   }
   markCanvasPaint(kind: 'main' | 'live', ms: number) {
@@ -126,9 +134,16 @@ class Metrics {
     const avg = this.infer.length ? this.infer.reduce((a, b) => a + b, 0) / this.infer.length : 0
     const pick = (q: number) =>
       sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))] : 0
+    const detectSorted = [...this.detectSamples].sort((a, b) => a - b)
+    const detectPick = (q: number) =>
+      detectSorted.length ? detectSorted[Math.min(detectSorted.length - 1, Math.floor(detectSorted.length * q))] : 0
+    const trackFps = this.trackFrames / secs
+    this.trackWindows.push(trackFps)
+    if (this.trackWindows.length > 20) this.trackWindows.shift()
     const out: MetricsSnapshot = {
       cameraFps: this.cameraFrames / secs,
-      trackFps: this.trackFrames / secs,
+      trackFps,
+      trackFpsMin: Math.min(...this.trackWindows),
       cursorFps: this.cursorPaints / secs,
       canvasFps: this.canvasPaints / secs,
       mainPaintMs: this.canvasPaints ? this.mainMs / this.canvasPaints : 0,
@@ -139,6 +154,8 @@ class Metrics {
       inferP95: pick(0.95),
       dropped: this.droppedFrames,
       detectMs: this.detect,
+      detectP50: detectPick(0.5),
+      detectP95: detectPick(0.95),
       paintDelayMs: this.paintDelay,
       confidence: this.confidence,
       gesture: this.gesture,

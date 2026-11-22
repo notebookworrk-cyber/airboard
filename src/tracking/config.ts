@@ -13,6 +13,12 @@ export interface TrackingConfig {
   sensitivity: number
   /** Hover a UI control briefly to activate it, without pinching. */
   dwellClick: boolean
+  /** Per-user thumb–index thresholds, learned in calibration. */
+  pinchEnter: number
+  pinchExit: number
+  pinchCalibrated: boolean
+  /** Reduce decorative motion independently of the OS setting. */
+  reduceMotion: boolean
   /** normalised camera region that maps to the full canvas */
   bounds: { x0: number; x1: number; y0: number; y1: number }
   /** One-Euro filter: lower minCutoff = less jitter, higher beta = more responsive */
@@ -35,6 +41,10 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   mirrored: true,
   sensitivity: 0.5,
   dwellClick: true,
+  pinchEnter: 0.35,
+  pinchExit: 0.45,
+  pinchCalibrated: false,
+  reduceMotion: false,
   bounds: { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 },
   minCutoff: 1.2,
   beta: 0.012,
@@ -47,6 +57,9 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   adaptive: true,
   showLandmarks: true,
 }
+
+const clampPinch = (v: number | undefined, fallback: number, lo: number, hi: number) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback
 
 /** A reach region narrower than this amplifies tiny hand movements into screen-wide jumps. */
 export const MIN_BOUNDS_SPAN = { x: 0.45, y: 0.4 }
@@ -86,6 +99,15 @@ export function loadTrackingConfig(): TrackingConfig {
       ...parsed,
       sensitivity: speed,
       dwellClick: parsed.dwellClick ?? DEFAULT_TRACKING_CONFIG.dwellClick,
+      reduceMotion: parsed.reduceMotion ?? DEFAULT_TRACKING_CONFIG.reduceMotion,
+      pinchEnter: clampPinch(parsed.pinchEnter, DEFAULT_TRACKING_CONFIG.pinchEnter, 0.08, 0.9),
+      pinchExit: clampPinch(
+        parsed.pinchExit,
+        DEFAULT_TRACKING_CONFIG.pinchExit,
+        clampPinch(parsed.pinchEnter, DEFAULT_TRACKING_CONFIG.pinchEnter, 0.08, 0.9) + 0.05,
+        1.5,
+      ),
+      pinchCalibrated: parsed.pinchCalibrated ?? false,
       bounds: normaliseBounds({ ...DEFAULT_TRACKING_CONFIG.bounds, ...(parsed.bounds ?? {}) }),
     }
   } catch {

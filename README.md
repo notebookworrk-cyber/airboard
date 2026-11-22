@@ -36,7 +36,13 @@ A UI click fires **on pinch press**, not on release: releasing an air pinch alwa
 
 A pinch held continuously for 3 s without drawing is force-released so the gesture can re-arm — otherwise a relaxed hand that never opens past the exit threshold would stay in `pinch` forever and never produce another click edge.
 
-**Input diagnostics**: Settings → Hand → "Show input diagnostics" displays a live overlay with the state, raw gesture, pinch ratio, cursor position, the control under the cursor, and the last five activations (`press`, `release`, `dwell`). Use it to tell a targeting problem from a gesture-classification problem.
+**Input diagnostics**: Settings → Hand → "Show input diagnostics" displays a live overlay with the state, raw gesture, pinch ratio, contact ratio (tip gap ÷ index segment), cursor position, the control under the cursor, and the last five activations (`press`, `release`, `dwell`). Use it to tell a targeting problem from a gesture-classification problem.
+
+### 1.3 — per-user pinch calibration and motion
+
+Pinch ratios vary widely between people, cameras and hand angles, so fixed 0.35/0.45 thresholds can leave a hand permanently "pinched". Settings → Hand → **Calibrate pinch only** opens just that wizard step: pinch and release three times, and the 8th/92nd percentiles of your real ratios become the close/release thresholds. The values are saved on the device and shown in the step. The report overlay shows the live thresholds.
+
+A single motion system now covers every interactive icon in the app: fast hover lift, press sink, spring-settled selection, muted disabled state, restrained per-tool activation, and short staggered flyout entrances. All of it uses `transform`/`opacity` only. It is disabled by the OS reduced-motion preference, the new Settings → Hand → **Reduce decorative motion** toggle, and automatically in Performance mode. None of it touches the tracking or cursor loop.
 
 ## Tools
 
@@ -50,8 +56,8 @@ Keyboard: `V S P N M B C G H J E L A R D O Y Q K T U` tools, `I` image, `Space`-
 
 - `HandTracker.ts` — camera, GPU→CPU fallback, per-frame confidence/handedness, adaptive resolution (640 → 480 → 360) driven by measured inference time.
 - `gestures.ts` — pinch hysteresis, finger-extension classifier, stabiliser, explicit hand states (`SEARCHING`, `TRACKING`, `LOW_CONFIDENCE`, `TRACKING_LOST`, `REACQUIRING`), double-thumb detector, UI hit-testing.
-- `config.ts` — dominant hand, mirror, cursor speed, dwell click, smoothing, stability, calibration bounds; persisted in localStorage.
-- `metrics.ts` — three independent FPS counters plus inference p50/p95, dropped frames, latency estimates, busy estimate and heap.
+- `config.ts` — dominant hand, mirror, cursor speed, dwell click, learned pinch thresholds, reduce-motion, smoothing, stability, calibration bounds; persisted in localStorage.
+- `metrics.ts` — three independent FPS counters plus tracking-FPS minimum, inference and capture→detect p50/p95, dropped frames, latency estimates, busy estimate and heap.
 - `interpolate.ts` — timestamped observation buffer used only by the cursor renderer. It resamples real detections in time; interpolated points are never counted as detections.
 
 The diagnostics panel (top-right gauge button) reports **three separate numbers**:
@@ -111,6 +117,8 @@ Synthetic document of committed strokes, dotted background, dev build:
 | Clipped redraw, 1600 strokes | — | 1.3 ms/frame |
 
 A 5-minute active writing/erasing soak (synthetic 30 Hz input, alternating tools) averaged **16.65 ms/frame with p95 16.9 ms**; JS heap moved from ~14 MB to ~35 MB with GC sawtooth rather than monotonic growth.
+
+After 1.3, a 46-second synthetic soak (pen → eraser → idle, 30 Hz) measured cursor paint rate **60/s** at **0.11 ms p95**, canvas **9.5 paints/s** averaged over the three phases, heap **52.7 → 52.9 MB** with no growth trend and no long tasks reported. This is a shorter soak than the 5-minute baseline and is **not** a webcam test.
 
 Hand-tracking FPS is not reported here: the embedded test browser denies camera permission on every origin. The 30 FPS tracking target must be verified with a real webcam; the dashboard gives the exact counter to read.
 

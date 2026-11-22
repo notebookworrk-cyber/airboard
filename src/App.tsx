@@ -64,6 +64,7 @@ export default function App() {
   const [help, setHelp] = useState(false)
   const [settings, setSettings] = useState(false)
   const [calibrate, setCalibrate] = useState(false)
+  const [pinchOnly, setPinchOnly] = useState(false)
   const [boards, setBoards] = useState(false)
   const [preview, setPreview] = useState(true)
   const [tutorial, setTutorial] = useState(false)
@@ -157,6 +158,11 @@ export default function App() {
       if (tracking.tracker.isRunning) tracking.tracker.restart()
     }
   }, [config, tracking, engine])
+
+  useEffect(() => {
+    const reduced = config.perfMode === 'performance' || config.reduceMotion
+    document.documentElement.dataset.motion = reduced ? 'reduced' : 'full'
+  }, [config.perfMode, config.reduceMotion])
 
   useEffect(() => {
     if (!tutorialSeen()) {
@@ -446,13 +452,21 @@ export default function App() {
               config={config}
               onConfig={updateConfig}
               onClose={() => setSettings(false)}
-              onCalibrate={() => { setSettings(false); setCalibrate(true) }}
+              onCalibrate={() => { setSettings(false); setPinchOnly(false); setCalibrate(true) }}
+              onCalibratePinch={() => { setSettings(false); setPinchOnly(true); setCalibrate(true) }}
               onBoards={() => { setSettings(false); setBoards(true) }}
               onHelp={() => { setSettings(false); setHelp(true) }}
               onTutorial={() => { setSettings(false); setTutorial(true) }}
             />
           )}
-          {calibrate && <CalibrationDialog config={config} onConfig={updateConfig} onClose={() => setCalibrate(false)} />}
+          {calibrate && (
+            <CalibrationDialog
+              config={config}
+              onConfig={updateConfig}
+              onClose={() => setCalibrate(false)}
+              startStep={pinchOnly ? 'pinch' : 'bounds'}
+            />
+          )}
           {boards && manager && <BoardsDialog manager={manager} currentId={engine.boardIdValue} onClose={() => setBoards(false)} />}
           {es.diagnostics && <DiagnosticsPanel onClose={() => engine.setDiagnostics(false)} />}
           {hint && !tutorial && (
