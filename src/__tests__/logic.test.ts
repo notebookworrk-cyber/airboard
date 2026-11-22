@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { bboxOf, eraseFromStroke, scaleObj, translateObj } from '../engine/geometry'
 import type { StrokeObj } from '../engine/types'
-import { classify, GestureStabilizer, type HandFrame } from '../tracking/gestures'
+import { normaliseBounds } from '../tracking/config'
+import { classify, GestureStabilizer, reachRegion, type HandFrame } from '../tracking/gestures'
 import { ObservationBuffer } from '../tracking/interpolate'
 
 const P = (x: number, y: number) => ({ x, y, z: 0 })
@@ -120,6 +121,32 @@ describe('timestamped cursor interpolation', () => {
     b.push(1034, 40, 10)
     b.sample(1017)
     expect(b.size).toBe(2)
+  })
+})
+
+describe('cursor mapping', () => {
+  it('lower speed reduces gain without losing reach', () => {
+    const bounds = { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 }
+    const fast = reachRegion(bounds, 1)
+    const slow = reachRegion(bounds, 0.2)
+    expect(slow.gainX).toBeLessThan(fast.gainX)
+    expect(slow.gainY).toBeLessThan(fast.gainY)
+    expect(slow.x0).toBe(0)
+    expect(slow.x1).toBe(1)
+    expect(slow.y0).toBe(0)
+    expect(slow.y1).toBe(1)
+  })
+
+  it('a narrow calibration cannot produce a runaway gain', () => {
+    const bounds = normaliseBounds({ x0: 0.46, x1: 0.54, y0: 0.45, y1: 0.55 })
+    expect(bounds.x1 - bounds.x0).toBeCloseTo(0.45)
+    expect(bounds.y1 - bounds.y0).toBeCloseTo(0.4)
+    expect(reachRegion(bounds, 1).gainX).toBeLessThanOrEqual(2.3)
+  })
+
+  it('a legacy speed above the new maximum is clamped', () => {
+    const bounds = { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 }
+    expect(reachRegion(bounds, 2.5).gainX).toBe(reachRegion(bounds, 1).gainX)
   })
 })
 

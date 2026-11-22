@@ -144,6 +144,11 @@ const PINCH_COMMIT_MS = 360
 const PINCH_COMMIT_PX = 36
 const UI_HIT_RADIUS = 10
 const UI_RELEASE_PAD = 22
+// Air-mouse aiming is imprecise: pull the target to a nearby control and keep it
+// there with hysteresis, instead of requiring the dot to sit inside a 36 px box.
+const UI_MAGNET_IN = 44
+const UI_MAGNET_OUT = 72
+const DWELL_MS = 700
 const DOUBLE_TAP_MS = 520
 const DOUBLE_TAP_PX = 70
 const LOW_CONFIDENCE = 0.55
@@ -157,6 +162,27 @@ export const GESTURE_LABEL: Record<RawGesture, string> = {
   palm: 'Palm',
   point: 'Point',
   none: 'Hand',
+}
+
+/**
+ * Expand the calibrated reach around its centre by 1/speed, then shift it back
+ * inside the camera frame. The whole screen stays reachable at every speed;
+ * lowering speed reduces gain (screen pixels per unit of hand movement).
+ */
+export function reachRegion(b: TrackingConfig['bounds'], sensitivity: number) {
+  const k = 1 / Math.max(0.2, Math.min(1, sensitivity))
+  const grow = (a: number, z: number) => {
+    const c = (a + z) / 2
+    const half = ((z - a) / 2) * k
+    let lo = c - half
+    let hi = c + half
+    if (lo < 0) { hi -= lo; lo = 0 }
+    if (hi > 1) { lo -= hi - 1; hi = 1 }
+    return [Math.max(0, lo), Math.min(1, hi)] as const
+  }
+  const x = grow(b.x0, b.x1)
+  const y = grow(b.y0, b.y1)
+  return { x0: x[0], x1: x[1], y0: y[0], y1: y[1], gainX: 1 / (x[1] - x[0]), gainY: 1 / (y[1] - y[0]) }
 }
 
 export class GestureController {
@@ -181,6 +207,11 @@ export class GestureController {
   private uiEl: HTMLElement | null = null
   private hoverEl: HTMLElement | null = null
   private uiPinch: HTMLElement | null = null
+  private magnetEl: HTMLElement | null = null
+  private uiPinchOrigin: Pt | null = null
+  private dwellEl: HTMLElement | null = null
+  private dwellAt = 0
+  private dwellFired = false
   private lastClickAt = 0
   private confidence = 1
   private thumbNear = false
@@ -216,6 +247,9 @@ export class GestureController {
   /** Feed one tracking result (or null when no hand is visible). */
   update(frame: HandFrame | null, t: number) {
     if (!frame) {
+      this.clearDwell()
+      this.magnetEl = null
+      this.setHover(null)
       if (this.state !== 'TRACKING_LOST' && this.state !== 'SEARCHING' && t - this.lastSeen > LOST_MS) {
         this.endSession(t, null, false)
         this.setState('TRACKING_LOST')
@@ -249,6 +283,7 @@ export class GestureController {
     this.confidence = frame.score
 
     if (frame.score < LOW_CONFIDENCE) {
+      this.clearDwell()
       if (this.state !== 'LOW_CONFIDENCE') {
         this.setState('LOW_CONFIDENCE', frame.score)
         this.endSession(t, cur, true)
@@ -258,6 +293,7 @@ export class GestureController {
     }
 
     if (this.state === 'REACQUIRING' && t - this.reacquireAt < REACQUIRE_MS) {
+      this.clearDwell()
       this.target.setCursor(cur, 'hover', this.confidence)
       return
     }
@@ -268,21 +304,34 @@ export class GestureController {
     const { gesture } = classify(frame, this.stab.stable === 'pinch')
     const prev = this.stab.stable
     const g = this.stab.update(gesture)
-    this.uiEl = this.findUi(hitAt, UI_HIT_RADIUS)
+    const rawUi = this.findUi(hitAt, UI_HIT_RADIUS)
+    const control = rawUi && rawUi.matches('button,input,select,textarea,a,label,[role="button"]') ? rawUi : null
+    if (control) this.magnetEl = null
+    this.uiEl = control ?? this.findMagnet(hitAt)
     this.setHover(this.uiEl)
+    this.updateDwell(t, g)
 
-    // A pinch can begin anywhere and move onto a control: once it is over a control
-    // it belongs to the UI, never to the canvas. An already-committed stroke is kept.
-    if (g === 'pinch' && this.uiEl && !this.session?.committed) {
+    // A pinch belongs to a control only while it is still essentially stationary.
+    // Moving further is a drawing gesture, so the canvas keeps ownership.
+    const sliderDrag = this.uiPinch instanceof HTMLInputElement && this.uiPinch.type === 'range'
+    if (this.uiPinch && !sliderDrag && this.uiPinchOrigin &&
+        Math.hypot(hitAt.x - this.uiPinchOrigin.x, hitAt.y - this.uiPinchOrigin.y) > PINCH_COMMIT_PX) {
+      this.uiPinch = null
+      this.uiPinchOrigin = null
+    }
+    if (g === 'pinch' && this.uiEl && !this.uiPinch && !this.session?.committed) {
       if (this.session) this.session = null
       this.uiPinch = this.uiEl
+      this.uiPinchOrigin = { ...hitAt }
     }
     if (this.uiPinch && this.uiEl === this.uiPinch) this.setUiValue(this.uiPinch, hitAt)
     if (g !== 'pinch' && this.uiPinch) {
       const el = this.uiPinch
       this.uiPinch = null
+      this.uiPinchOrigin = null
       // Only click if the pinch is released over the same control it started on.
-      if (el.isConnected && this.withinControl(el, hitAt, UI_RELEASE_PAD) && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+      const overTarget = el === this.magnetEl || this.withinControl(el, hitAt, UI_RELEASE_PAD)
+      if (el.isConnected && overTarget && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
         this.lastClickAt = t
         el.click()
         this.target.flashClick?.()
@@ -325,6 +374,9 @@ export class GestureController {
     this.stab.reset()
     this.prevPan = null
     this.uiPinch = null
+    this.uiPinchOrigin = null
+    this.magnetEl = null
+    this.clearDwell()
     this.setHover(null)
     if (!keepCursor) {
       this.target.setCursor(null)
@@ -334,18 +386,9 @@ export class GestureController {
 
   private toScreen(l: Landmark): Pt {
     const { w, h } = this.target.size
-    const b = this.config.bounds
-    // Gentle curve: the extremes of the slider stay usable instead of teleporting
-    // the cursor across the canvas. 1.0 remains the exact calibrated mapping.
-    const s = 1 + (this.config.sensitivity - 1) * 0.65
-    const cx = (b.x0 + b.x1) / 2
-    const cy = (b.y0 + b.y1) / 2
-    const x0 = cx + (b.x0 - cx) / s
-    const x1 = cx + (b.x1 - cx) / s
-    const y0 = cy + (b.y0 - cy) / s
-    const y1 = cy + (b.y1 - cy) / s
-    let nx = (l.x - x0) / Math.max(0.01, x1 - x0)
-    const ny = (l.y - y0) / Math.max(0.01, y1 - y0)
+    const r = reachRegion(this.config.bounds, this.config.sensitivity)
+    let nx = (l.x - r.x0) / Math.max(0.01, r.x1 - r.x0)
+    const ny = (l.y - r.y0) / Math.max(0.01, r.y1 - r.y0)
     if (this.config.mirrored) nx = 1 - nx
     return { x: Math.min(w, Math.max(0, nx * w)), y: Math.min(h, Math.max(0, ny * h)) }
   }
@@ -373,6 +416,62 @@ export class GestureController {
       if (hit instanceof HTMLElement) return hit
     }
     return null
+  }
+
+  /** Snap aiming to a nearby control, with hysteresis so it does not flicker. */
+  private findMagnet(p: Pt): HTMLElement | null {
+    if (typeof document === 'undefined') return null
+    const keep = this.magnetEl
+    if (keep && keep.isConnected && this.withinControl(keep, p, UI_MAGNET_OUT)) return keep
+    let best: HTMLElement | null = null
+    let bestD = UI_MAGNET_IN
+    // Only tools and their settings are worth snapping to; zoom and other
+    // controls should not hijack a cursor that is merely passing nearby.
+    const nodes = document.querySelectorAll<HTMLElement>(
+      '.toolbar button, .toolbar [role="button"], .settings button, .settings input',
+    )
+    for (const el of nodes) {
+      if (!(el instanceof HTMLElement) || el.hasAttribute('disabled')) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) continue
+      const qx = Math.max(r.left, Math.min(r.right, p.x))
+      const qy = Math.max(r.top, Math.min(r.bottom, p.y))
+      const d = Math.hypot(p.x - qx, p.y - qy)
+      if (d < bestD) { bestD = d; best = el }
+    }
+    this.magnetEl = best
+    return best
+  }
+
+  /** Hover a control briefly to click it — no pinch needed. */
+  private updateDwell(t: number, g: RawGesture) {
+    const el = this.config.dwellClick && g !== 'pinch' && !this.uiPinch && !this.session ? this.uiEl : null
+    if (el !== this.dwellEl) {
+      this.clearDwell()
+      if (el) {
+        this.dwellEl = el
+        this.dwellAt = t
+        this.dwellFired = false
+        el.style.setProperty('--dwell-ms', `${DWELL_MS}ms`)
+        el.classList.add('ui-dwell-target')
+      }
+      return
+    }
+    if (!el || this.dwellFired || t - this.dwellAt < DWELL_MS) return
+    this.dwellFired = true
+    if (el.isConnected && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+      this.lastClickAt = t
+      el.click()
+      this.target.flashClick?.()
+      this.onGesture?.('Dwell click')
+    }
+  }
+
+  private clearDwell() {
+    this.dwellEl?.classList.remove('ui-dwell-target')
+    this.dwellEl?.style.removeProperty('--dwell-ms')
+    this.dwellEl = null
+    this.dwellFired = false
   }
 
   private withinControl(el: HTMLElement, p: Pt, pad: number) {

@@ -3,8 +3,8 @@ import type * as React from 'react'
 import type { Engine } from '../engine/Engine'
 import type { Background, Theme } from '../engine/types'
 import { bus } from '../tracking/bus'
-import { QUALITY_LABEL, saveTrackingConfig, type PerfMode, type Quality, type TrackingConfig } from '../tracking/config'
-import { classify, type HandFrame, type RawGesture } from '../tracking/gestures'
+import { normaliseBounds, QUALITY_LABEL, saveTrackingConfig, type PerfMode, type Quality, type TrackingConfig } from '../tracking/config'
+import { classify, reachRegion, type HandFrame, type RawGesture } from '../tracking/gestures'
 import { metrics, type MetricsSnapshot } from '../tracking/metrics'
 import type { BoardManager } from '../storage/boardManager'
 import type { BoardMeta } from '../storage/db'
@@ -99,14 +99,29 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
                   </select>
                 </label>
                 <Toggle label="Mirror camera" checked={config.mirrored} onChange={(v) => patch({ mirrored: v })} />
+                <Toggle label="Dwell to click (hover 0.7 s)" checked={config.dwellClick} onChange={(v) => patch({ dwellClick: v })} />
                 <Toggle label="Open-palm writing" checked={config.palmWriting} onChange={(v) => patch({ palmWriting: v })} />
                 <Toggle label="Double-thumb selection (experimental)" checked={config.doubleThumb} onChange={(v) => patch({ doubleThumb: v })} />
                 <Toggle label="Show landmarks in preview" checked={config.showLandmarks} onChange={(v) => patch({ showLandmarks: v })} />
               </Section>
               <Section title="Cursor">
-                <Slider label="Sensitivity" min={0.5} max={2.5} step={0.05} value={config.sensitivity} onChange={(v) => patch({ sensitivity: v })} />
+                <Slider label="Cursor speed" min={0.2} max={1} step={0.02} value={config.sensitivity} onChange={(v) => patch({ sensitivity: v })} />
+                <p className="hint">Lower is slower and more precise. 1.0 uses your full calibrated reach; the screen stays reachable at every speed.</p>
+                <Slider
+                  label="Jitter smoothing"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(((3 - config.minCutoff) / 2.7) * 100)}
+                  format={(v) => String(Math.round(v))}
+                  onChange={(v) => patch({ minCutoff: Number((3 - (v / 100) * 2.7).toFixed(3)) })}
+                />
                 <Slider label="Stability" min={0.5} max={3} step={0.1} value={config.gestureStability} onChange={(v) => patch({ gestureStability: v })} />
                 <Slider label="Responsiveness" min={0.2} max={5} step={0.1} value={config.beta} onChange={(v) => patch({ beta: v })} />
+                {(() => {
+                  const r = reachRegion(config.bounds, config.sensitivity)
+                  return <p className="hint">Mapping: gain {r.gainX.toFixed(1)}× / {r.gainY.toFixed(1)}× · reach {r.x0.toFixed(2)}–{r.x1.toFixed(2)}, {r.y0.toFixed(2)}–{r.y1.toFixed(2)}. Gain above 2× means a small hand movement covers a lot of screen.</p>
+                })()}
               </Section>
               <Section title="Calibration">
                 <button className="pill-btn primary" onClick={onCalibrate}>
@@ -221,19 +236,20 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
   )
 }
 
-function Slider({ label, min, max, step, value, onChange }: {
+function Slider({ label, min, max, step, value, onChange, format }: {
   label: string
   min: number
   max: number
   step: number
   value: number
   onChange: (v: number) => void
+  format?: (v: number) => string
 }) {
   return (
     <label className="field-row slider">
       <span>{label}</span>
       <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
-      <output>{value.toFixed(2)}</output>
+      <output>{format ? format(value) : value.toFixed(2)}</output>
     </label>
   )
 }
@@ -242,7 +258,7 @@ function Slider({ label, min, max, step, value, onChange }: {
 
 type CalStep = 'bounds' | 'cursor' | RawGesture | 'done'
 const STEPS: Array<{ id: CalStep; title: string; hint: string }> = [
-  { id: 'bounds', title: 'Define your reach', hint: 'Move your index fingertip to all four corners of the box, then hold still. We record the area you can reach.' },
+  { id: 'bounds', title: 'Define your reach', hint: 'Sweep your whole comfortable reach, not just inside the small box. A narrow sweep makes the cursor far too fast.' },
   { id: 'cursor', title: 'Test the cursor', hint: 'Move your index finger around. The dot should follow without lag. Adjust sensitivity later in Settings.' },
   { id: 'pinch', title: 'Pinch', hint: 'Bring thumb and index together and release. A quick pinch is a click; holding it draws.' },
   { id: 'palm', title: 'Open palm', hint: 'Open all five fingers and hold for a moment. Only used if palm writing is enabled.' },
@@ -276,16 +292,20 @@ export function CalibrationDialog({ config, onConfig, onClose }: { config: Track
         maxY = Math.max(maxY, l.y)
         frames++
         const elapsed = performance.now() - start
-        setProgress(Math.min(100, Math.round((elapsed / 3500) * 100)))
-        if (elapsed > 3500 && maxX - minX > 0.18 && maxY - minY > 0.12) {
+        const sweep = Math.min((maxX - minX) / 0.4, (maxY - minY) / 0.3, 1)
+        setProgress(Math.round(Math.min(1, elapsed / 3000) * sweep * 100))
+        // A tiny sweep would map a few centimetres to the whole screen. Require a
+        // real reach, then enforce a minimum span so a bad sweep cannot poison
+        // the mapping even if tracking spikes recorded a narrow box.
+        if (elapsed > 3000 && maxX - minX > 0.32 && maxY - minY > 0.22) {
           const padX = (maxX - minX) * 0.06
           const padY = (maxY - minY) * 0.06
-          local.current.bounds = {
+          local.current.bounds = normaliseBounds({
             x0: Math.max(0, minX - padX),
             x1: Math.min(1, maxX + padX),
             y0: Math.max(0, minY - padY),
             y1: Math.min(1, maxY + padY),
-          }
+          })
           setSeen(true)
         }
         return

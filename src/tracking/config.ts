@@ -5,8 +5,14 @@ export interface TrackingConfig {
   /** 'auto' keeps one-hand tracking (fastest). Choosing a hand enables two-hand detection. */
   dominantHand: 'auto' | 'left' | 'right'
   mirrored: boolean
-  /** >1 = faster cursor for a given physical movement */
+  /**
+   * Cursor speed, 0.2 (slow/precise) … 1 (full calibrated reach).
+   * Lower values expand the effective camera region, so the dot moves less for
+   * the same hand movement while the full screen stays reachable.
+   */
   sensitivity: number
+  /** Hover a UI control briefly to activate it, without pinching. */
+  dwellClick: boolean
   /** normalised camera region that maps to the full canvas */
   bounds: { x0: number; x1: number; y0: number; y1: number }
   /** One-Euro filter: lower minCutoff = less jitter, higher beta = more responsive */
@@ -27,7 +33,8 @@ export interface TrackingConfig {
 export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   dominantHand: 'auto',
   mirrored: true,
-  sensitivity: 1,
+  sensitivity: 0.5,
+  dwellClick: true,
   bounds: { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 },
   minCutoff: 1.2,
   beta: 0.012,
@@ -41,6 +48,25 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   showLandmarks: true,
 }
 
+/** A reach region narrower than this amplifies tiny hand movements into screen-wide jumps. */
+export const MIN_BOUNDS_SPAN = { x: 0.45, y: 0.4 }
+
+/** Keep calibrated bounds ordered and wide enough that the cursor gain stays sane. */
+export function normaliseBounds(b: TrackingConfig['bounds']): TrackingConfig['bounds'] {
+  const c01 = (v: number) => Math.max(0, Math.min(1, v))
+  let x0 = c01(b.x0), x1 = c01(b.x1), y0 = c01(b.y0), y1 = c01(b.y1)
+  if (x1 < x0) { const t = x0; x0 = x1; x1 = t }
+  if (y1 < y0) { const t = y0; y0 = y1; y1 = t }
+  const fit = (a: number, z: number, min: number) => {
+    const span = Math.min(1, Math.max(min, z - a))
+    const lo = Math.max(0, Math.min(1 - span, (a + z) / 2 - span / 2))
+    return [lo, lo + span] as const
+  }
+  const x = fit(x0, x1, MIN_BOUNDS_SPAN.x)
+  const y = fit(y0, y1, MIN_BOUNDS_SPAN.y)
+  return { x0: x[0], x1: x[1], y0: y[0], y1: y[1] }
+}
+
 const KEY = 'airboard.tracking.v1'
 
 export function loadTrackingConfig(): TrackingConfig {
@@ -48,10 +74,19 @@ export function loadTrackingConfig(): TrackingConfig {
     const raw = localStorage.getItem(KEY)
     if (!raw) return { ...DEFAULT_TRACKING_CONFIG }
     const parsed = JSON.parse(raw) as Partial<TrackingConfig>
+    // Old configs used the same field as a >1 speed multiplier. A legacy value
+    // above 1 meant "faster", so migrate it to the new slow default instead of
+    // the new maximum — otherwise a saved speed setting would still feel runaway.
+    const legacy = typeof parsed.sensitivity === 'number' && Number.isFinite(parsed.sensitivity)
+      ? parsed.sensitivity
+      : DEFAULT_TRACKING_CONFIG.sensitivity
+    const speed = legacy > 1 ? DEFAULT_TRACKING_CONFIG.sensitivity : Math.max(0.2, Math.min(1, legacy))
     return {
       ...DEFAULT_TRACKING_CONFIG,
       ...parsed,
-      bounds: { ...DEFAULT_TRACKING_CONFIG.bounds, ...(parsed.bounds ?? {}) },
+      sensitivity: speed,
+      dwellClick: parsed.dwellClick ?? DEFAULT_TRACKING_CONFIG.dwellClick,
+      bounds: normaliseBounds({ ...DEFAULT_TRACKING_CONFIG.bounds, ...(parsed.bounds ?? {}) }),
     }
   } catch {
     return { ...DEFAULT_TRACKING_CONFIG }

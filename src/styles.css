@@ -1437,6 +1437,27 @@ kbd {
   outline-offset: 2px;
 }
 
+/* A pinch target is generous without changing the button's visual size. */
+.toolbar .icon-btn,
+.toolbar [role='button'] {
+  position: relative;
+}
+.toolbar .icon-btn::after,
+.toolbar [role='button']::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+
+/* Dwell-to-click: the ring fills while the cursor rests on a control. */
+.ui-dwell-target {
+  animation: ui-dwell var(--dwell-ms, 700ms) linear forwards;
+}
+@keyframes ui-dwell {
+  from { box-shadow: 0 0 0 0 transparent; }
+  to { box-shadow: 0 0 0 4px var(--accent); }
+}
+
 .flyout-anchor {
   position: relative;
   display: flex;
