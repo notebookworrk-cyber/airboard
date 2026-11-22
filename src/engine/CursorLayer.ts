@@ -93,6 +93,13 @@ export class CursorLayer {
     return !this.visible || this.obs.stale(performance.now(), this.staleMs)
   }
 
+  /** The exact point currently being drawn, for UI hit-testing. */
+  currentPoint(): { x: number; y: number } | null {
+    if (!this.visible) return null
+    const s = this.obs.sample(performance.now(), 16)
+    return s ? { x: s.x, y: s.y } : null
+  }
+
   /** Paint one cursor frame. Returns true if anything was drawn. */
   tick(now: number) {
     if (!this.visible) return false

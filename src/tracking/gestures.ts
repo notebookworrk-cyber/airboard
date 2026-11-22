@@ -126,6 +126,7 @@ export interface GestureTarget {
   pointerUp(trimPts?: number): void
   panBy(dx: number, dy: number): void
   setCursor(p: Pt | null, mode?: CursorMode, confidence?: number): void
+  currentCursorPoint?(): Pt | null
   flashClick?(): void
   selectAt(p: Pt, cluster: boolean): boolean
   tap(p: Pt): void
@@ -138,11 +139,17 @@ const CURSOR_HIDE_MS = 500
 // A real "quick" pinch is 200-400 ms; 110 ms made nearly every click become a hold.
 // Movement still starts ink immediately, so keeping the time generous costs no responsiveness.
 const PINCH_COMMIT_MS = 360
-const PINCH_COMMIT_PX = 14
+// Must be large enough that hand jitter while aiming at a 32 px button cannot
+// turn a UI click into a committed stroke before the UI hit-test latches on.
+const PINCH_COMMIT_PX = 36
+const UI_HIT_RADIUS = 10
+const UI_RELEASE_PAD = 22
 const DOUBLE_TAP_MS = 520
 const DOUBLE_TAP_PX = 70
 const LOW_CONFIDENCE = 0.55
-const REACQUIRE_MS = 260
+// Short enough that a dropped frame or a brief re-acquisition does not swallow
+// gestures, long enough that a freshly found hand cannot immediately write ink.
+const REACQUIRE_MS = 120
 
 export const GESTURE_LABEL: Record<RawGesture, string> = {
   pinch: 'Pinch',
@@ -220,7 +227,7 @@ export class GestureController {
       }
       return
     }
-    if (t - this.lastSeen > 350) {
+    if (t - this.lastSeen > 250) {
       this.cursorFilter.reset()
       this.panFilter.reset()
     }
@@ -236,6 +243,8 @@ export class GestureController {
 
     const tip = this.toScreen(frame.lm[8])
     const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
+    // Aim with the dot the user actually sees, not with the un-interpolated sample.
+    const hitAt = this.target.currentCursorPoint?.() ?? cur
     this.cursorShown = true
     this.confidence = frame.score
 
@@ -259,7 +268,7 @@ export class GestureController {
     const { gesture } = classify(frame, this.stab.stable === 'pinch')
     const prev = this.stab.stable
     const g = this.stab.update(gesture)
-    this.uiEl = this.findUi(cur)
+    this.uiEl = this.findUi(hitAt, UI_HIT_RADIUS)
     this.setHover(this.uiEl)
 
     // A pinch can begin anywhere and move onto a control: once it is over a control
@@ -268,12 +277,12 @@ export class GestureController {
       if (this.session) this.session = null
       this.uiPinch = this.uiEl
     }
-    if (this.uiPinch && this.uiEl === this.uiPinch) this.setUiValue(this.uiPinch, cur)
+    if (this.uiPinch && this.uiEl === this.uiPinch) this.setUiValue(this.uiPinch, hitAt)
     if (g !== 'pinch' && this.uiPinch) {
       const el = this.uiPinch
       this.uiPinch = null
       // Only click if the pinch is released over the same control it started on.
-      if (el.isConnected && this.findUi(cur) === el && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+      if (el.isConnected && this.withinControl(el, hitAt, UI_RELEASE_PAD) && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
         this.lastClickAt = t
         el.click()
         this.target.flashClick?.()
@@ -326,7 +335,9 @@ export class GestureController {
   private toScreen(l: Landmark): Pt {
     const { w, h } = this.target.size
     const b = this.config.bounds
-    const s = this.config.sensitivity
+    // Gentle curve: the extremes of the slider stay usable instead of teleporting
+    // the cursor across the canvas. 1.0 remains the exact calibrated mapping.
+    const s = 1 + (this.config.sensitivity - 1) * 0.65
     const cx = (b.x0 + b.x1) / 2
     const cy = (b.y0 + b.y1) / 2
     const x0 = cx + (b.x0 - cx) / s
@@ -343,12 +354,30 @@ export class GestureController {
     return g === 'pinch' || (g === 'palm' && this.palmWriting)
   }
 
-  private findUi(p: Pt): HTMLElement | null {
+  /** Hit-test the finger point plus a small neighbourhood, so small buttons are reachable. */
+  private findUi(p: Pt, radius = 0): HTMLElement | null {
     if (typeof document === 'undefined') return null
-    const el = document.elementFromPoint(p.x, p.y)
-    if (!el || el.tagName === 'CANVAS') return null
-    const hit = el.closest('button, input, select, textarea, a, label, [role="button"], .surface')
-    return hit instanceof HTMLElement ? hit : null
+    const probes: Pt[] = [p]
+    if (radius > 0) {
+      probes.push(
+        { x: p.x - radius, y: p.y },
+        { x: p.x + radius, y: p.y },
+        { x: p.x, y: p.y - radius },
+        { x: p.x, y: p.y + radius },
+      )
+    }
+    for (const q of probes) {
+      const el = document.elementFromPoint(q.x, q.y)
+      if (!el || el.tagName === 'CANVAS') continue
+      const hit = el.closest('button, input, select, textarea, a, label, [role="button"], .surface')
+      if (hit instanceof HTMLElement) return hit
+    }
+    return null
+  }
+
+  private withinControl(el: HTMLElement, p: Pt, pad: number) {
+    const r = el.getBoundingClientRect()
+    return p.x >= r.left - pad && p.x <= r.right + pad && p.y >= r.top - pad && p.y <= r.bottom + pad
   }
 
   /**

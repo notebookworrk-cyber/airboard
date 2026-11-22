@@ -268,6 +268,11 @@ export class Engine {
     this.cursorLayer?.flashClick()
   }
 
+  /** The dot the user actually sees — used for elementFromPoint targeting. */
+  currentCursorPoint(): Pt | null {
+    return this.cursorLayer?.currentPoint() ?? null
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop)
     const now = performance.now()

@@ -26,7 +26,7 @@ The hand model is vendored in `public/models/`, so tracking itself works offline
 
 Gesture priority: tracking lost → peace pan → selection drag → eraser → drawing → cursor. Poses are stabilised across frames and edge-tracked, so holding a gesture cannot re-trigger it. Low confidence and reacquisition suppress drawing.
 
-A pinch held still for up to ~360 ms is a click; moving more than 14 px starts drawing immediately, so a deliberate hold never feels laggy. UI controls take priority over canvas ink: the cursor highlights the control under the finger, a pinch belongs to that control, sliders follow the finger's horizontal position, and the click fires only if the pinch is released over the same control.
+A pinch held still for up to ~360 ms is a click; moving more than 36 px starts drawing immediately, so a deliberate hold never feels laggy but hand jitter while aiming cannot create ink. UI controls take priority over canvas ink: hit-testing uses the **exact dot you see**, samples a 10 px neighbourhood around it, and accepts a release within 22 px of the control. Sliders follow the finger's horizontal position. The Sensitivity slider uses a gentle curve (1.0 stays the exact calibrated mapping) so high values remain controllable.
 
 ## Tools
 
