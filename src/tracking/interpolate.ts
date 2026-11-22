@@ -14,7 +14,7 @@ export interface Sample {
   extrapolated: boolean
 }
 
-const MAX_EXTRAP_MS = 60
+const MAX_EXTRAP_MS = 30
 const MAX_SPEED_PX_MS = 2.5
 const MAX_OBSERVATIONS = 12
 
@@ -82,10 +82,10 @@ export class ObservationBuffer {
       const vx = Math.max(-MAX_SPEED_PX_MS, Math.min(MAX_SPEED_PX_MS, (newest.x - prev.x) / dt))
       const vy = Math.max(-MAX_SPEED_PX_MS, Math.min(MAX_SPEED_PX_MS, (newest.y - prev.y) / dt))
       const ahead = Math.min(MAX_EXTRAP_MS, Math.max(0, target - newest.t))
-      // 0.6 damping: a hand that stops does not sail past its final position.
+      // 0.4 damping: a hand that stops does not sail past its final position.
       return {
-        x: newest.x + vx * ahead * 0.6,
-        y: newest.y + vy * ahead * 0.6,
+        x: newest.x + vx * ahead * 0.4,
+        y: newest.y + vy * ahead * 0.4,
         age,
         extrapolated: ahead > 0,
       }
@@ -104,25 +104,26 @@ export class ObservationBuffer {
     const before = a[i - 1] ?? p1
     const after = a[i + 2] ?? p2
 
-    // Cubic Hermite with time-normalised tangents gives smooth velocity through
-    // samples; clipping to the segment bounds prevents overshoot at corners.
-    const m1 = ((p2.x - before.x) / Math.max(1, p2.t - before.t)) * span
-    const m2 = ((after.x - p1.x) / Math.max(1, after.t - p1.t)) * span
-    const n1 = ((p2.y - before.y) / Math.max(1, p2.t - before.t)) * span
-    const n2 = ((after.y - p1.y) / Math.max(1, after.t - p1.t)) * span
+    // Monotone cubic Hermite: tangents are limited to three times the segment
+    // delta (Fritsch–Carlson). A noisy sample can therefore no longer make the
+    // cursor — and the ink drawn from these same samples — overshoot and wobble.
+    const dx = p2.x - p1.x
+    const dy = p2.y - p1.y
+    const monotone = (m: number, delta: number) =>
+      delta === 0 ? 0 : Math.sign(delta) * Math.min(Math.abs(m), 3 * Math.abs(delta))
+    const m1 = monotone(((p2.x - before.x) / Math.max(1, p2.t - before.t)) * span, dx)
+    const m2 = monotone(((after.x - p1.x) / Math.max(1, after.t - p1.t)) * span, dx)
+    const n1 = monotone(((p2.y - before.y) / Math.max(1, p2.t - before.t)) * span, dy)
+    const n2 = monotone(((after.y - p1.y) / Math.max(1, after.t - p1.t)) * span, dy)
     const u2 = u * u
     const u3 = u2 * u
     const h00 = 2 * u3 - 3 * u2 + 1
     const h10 = u3 - 2 * u2 + u
     const h01 = -2 * u3 + 3 * u2
     const h11 = u3 - u2
-    const clip = (v: number, lo: number, hi: number, pad: number) =>
-      Math.max(lo - pad, Math.min(hi + pad, v))
-    const padX = Math.abs(p2.x - p1.x) * 0.25
-    const padY = Math.abs(p2.y - p1.y) * 0.25
     return {
-      x: clip(h00 * p1.x + h10 * m1 + h01 * p2.x + h11 * m2, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), padX),
-      y: clip(h00 * p1.y + h10 * n1 + h01 * p2.y + h11 * n2, Math.min(p1.y, p2.y), Math.max(p1.y, p2.y), padY),
+      x: h00 * p1.x + h10 * m1 + h01 * p2.x + h11 * m2,
+      y: h00 * p1.y + h10 * n1 + h01 * p2.y + h11 * n2,
       age,
       extrapolated: false,
     }

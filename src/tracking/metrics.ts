@@ -26,6 +26,10 @@ export interface MetricsSnapshot {
   detectP95: number
   /** Estimate: observation timestamp to cursor paint, i.e. the interpolation delay. */
   paintDelayMs: number
+  /** Measured rest-level ink jitter (screen px), from the writing stabiliser. */
+  inkJitterPx: number
+  /** Landmark spikes rejected by the writing stabiliser in this window. */
+  inkSpikes: number
   confidence: number
   gesture: string
   state: string
@@ -60,6 +64,8 @@ class Metrics {
   private cursorMs = 0
   private detect = 0
   private paintDelay = 0
+  private inkJitter = 0
+  private inkSpikes = 0
   private longTaskMs = 0
   private confidence = 0
   private gesture = '—'
@@ -107,6 +113,13 @@ class Metrics {
     if (observationAgeMs >= 0 && observationAgeMs < 500) {
       this.paintDelay = this.paintDelay ? this.paintDelay * 0.85 + observationAgeMs * 0.15 : observationAgeMs
     }
+  }
+  /** Report the writing stabiliser's measured rest jitter and rejected spikes. */
+  markInkMotion(jitterPx: number, spikes: number) {
+    if (Number.isFinite(jitterPx) && jitterPx >= 0) {
+      this.inkJitter = this.inkJitter ? this.inkJitter * 0.9 + jitterPx * 0.1 : jitterPx
+    }
+    this.inkSpikes += spikes
   }
   setConfidence(v: number) {
     this.confidence = v
@@ -157,6 +170,8 @@ class Metrics {
       detectP50: detectPick(0.5),
       detectP95: detectPick(0.95),
       paintDelayMs: this.paintDelay,
+      inkJitterPx: this.inkJitter,
+      inkSpikes: this.inkSpikes,
       confidence: this.confidence,
       gesture: this.gesture,
       state: this.state,
@@ -177,6 +192,7 @@ class Metrics {
     this.mainMs = 0
     this.liveMs = 0
     this.cursorMs = 0
+    this.inkSpikes = 0
     this.longTaskMs = 0
     return out
   }

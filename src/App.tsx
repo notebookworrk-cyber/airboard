@@ -83,6 +83,8 @@ export default function App() {
     eng.attach(hostRef.current!)
     const cursorLayer = new CursorLayer(hostRef.current!, () => eng.cursorVisual())
     eng.attachCursorLayer(cursorLayer)
+    // Density comes from the cursor's rAF samples, not from detection frames.
+    cursorLayer.setInkSink((p) => eng.pointerMove(p))
     eng.onChange = setEs
     eng.onTextEdit = setTextReq
     eng.onNotify = say

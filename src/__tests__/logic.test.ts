@@ -4,6 +4,7 @@ import type { StrokeObj } from '../engine/types'
 import { normaliseBounds } from '../tracking/config'
 import { calibratePinch, classify, GestureStabilizer, reachRegion, type HandFrame } from '../tracking/gestures'
 import { ObservationBuffer } from '../tracking/interpolate'
+import { InkStabilizer } from '../tracking/smoothing'
 
 const P = (x: number, y: number) => ({ x, y, z: 0 })
 
@@ -143,6 +144,63 @@ describe('timestamped cursor interpolation', () => {
     b.push(1034, 40, 10)
     b.sample(1017)
     expect(b.size).toBe(2)
+  })
+
+  it('does not overshoot a noisy segment (monotone tangents)', () => {
+    const b = new ObservationBuffer()
+    b.push(1000, 100, 100)
+    b.push(1034, 100, 100)
+    b.push(1068, 140, 100)
+    // A far-away following sample must not pull the interpolated dot past 140.
+    b.push(1102, 1000, 100)
+    for (let t = 1035; t < 1068; t += 3) {
+      const s = b.sample(t, 0)!
+      expect(s.x).toBeGreaterThanOrEqual(100)
+      expect(s.x).toBeLessThanOrEqual(140)
+    }
+  })
+})
+
+describe('writing stabiliser', () => {
+  // Deterministic pseudo-noise, ±5 screen px — about what 640×480 landmark
+  // jitter becomes after the reach mapping is applied.
+  const noise = (i: number) => ((Math.sin(i * 78.233) * 43758.5453) % 1) * 10
+
+  it('cuts rest jitter by more than half', () => {
+    const s = new InkStabilizer(70)
+    const input: number[] = []
+    const output: number[] = []
+    for (let i = 0; i < 240; i++) {
+      const raw = 600 + noise(i)
+      const p = s.filterPoint(raw, 400, 1 / 30)
+      if (i > 60) {
+        input.push(raw - 600)
+        output.push(p.x - 600)
+      }
+    }
+    const rms = (a: number[]) => Math.sqrt(a.reduce((v, x) => v + x * x, 0) / a.length)
+    expect(rms(output)).toBeLessThan(rms(input) * 0.4)
+  })
+
+  it('rejects a one-frame landmark spike without a kink', () => {
+    const s = new InkStabilizer(70)
+    let max = 0
+    for (let i = 0; i < 60; i++) {
+      const raw = i === 40 ? 640 : 300
+      const p = s.filterPoint(raw, 300, 1 / 30)
+      if (i > 42) max = Math.max(max, Math.abs(p.x - 300))
+    }
+    expect(max).toBeLessThan(6)
+    expect(s.takeSpikes()).toBeGreaterThan(0)
+  })
+
+  it('still follows a steady writing motion', () => {
+    const s = new InkStabilizer(70)
+    let last = 0
+    for (let i = 0; i < 60; i++) last = s.filterPoint(200 + i * 6, 300, 1 / 30).x
+    const expected = 200 + 59 * 6
+    expect(last).toBeGreaterThan(expected - 25)
+    expect(last).toBeLessThan(expected + 8)
   })
 })
 

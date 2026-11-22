@@ -21,9 +21,11 @@ export interface TrackingConfig {
   reduceMotion: boolean
   /** normalised camera region that maps to the full canvas */
   bounds: { x0: number; x1: number; y0: number; y1: number }
-  /** One-Euro filter: lower minCutoff = less jitter, higher beta = more responsive */
+  /** One-Euro filter for the cursor: lower minCutoff = less jitter, higher beta = more responsive */
   minCutoff: number
   beta: number
+  /** 0 = precise/lively pen, 100 = maximum writing stability. */
+  writingStability: number
   palmWriting: boolean
   doubleThumb: boolean
   doubleThumbThreshold: number
@@ -48,6 +50,7 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   bounds: { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 },
   minCutoff: 1.2,
   beta: 0.012,
+  writingStability: 70,
   palmWriting: false,
   doubleThumb: true,
   doubleThumbThreshold: 0.72,
@@ -98,6 +101,12 @@ export function loadTrackingConfig(): TrackingConfig {
       ...DEFAULT_TRACKING_CONFIG,
       ...parsed,
       sensitivity: speed,
+      // The old Responsiveness slider started at 0.2 while the safe cursor
+      // default is 0.012. A saved 0.2+ value passes nearly all landmark noise
+      // into the stroke, so clamp imported configurations to a sane range.
+      beta: clampPinch(parsed.beta, DEFAULT_TRACKING_CONFIG.beta, 0.0005, 0.05),
+      writingStability: clampPinch(parsed.writingStability, DEFAULT_TRACKING_CONFIG.writingStability, 0, 100),
+      minCutoff: clampPinch(parsed.minCutoff, DEFAULT_TRACKING_CONFIG.minCutoff, 0.3, 3),
       dwellClick: parsed.dwellClick ?? DEFAULT_TRACKING_CONFIG.dwellClick,
       reduceMotion: parsed.reduceMotion ?? DEFAULT_TRACKING_CONFIG.reduceMotion,
       pinchEnter: clampPinch(parsed.pinchEnter, DEFAULT_TRACKING_CONFIG.pinchEnter, 0.08, 0.9),

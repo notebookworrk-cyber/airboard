@@ -1,7 +1,7 @@
 import type { CursorMode, Pt } from '../engine/types'
 import { DEFAULT_TRACKING_CONFIG, type TrackingConfig } from './config'
 import { metrics } from './metrics'
-import { OneEuro2D } from './smoothing'
+import { InkStabilizer, OneEuro2D } from './smoothing'
 
 export interface Landmark {
   x: number
@@ -224,6 +224,8 @@ export class GestureController {
 
   private stab: GestureStabilizer
   private cursorFilter = new OneEuro2D(1.2, 0.012)
+  /** Separate, much stiffer filter for the point that becomes a stroke. */
+  private inkFilter = new InkStabilizer(70)
   private panFilter = new OneEuro2D(1.0, 0.01)
   private config: TrackingConfig = { ...DEFAULT_TRACKING_CONFIG }
   private lastT = 0
@@ -252,6 +254,7 @@ export class GestureController {
   private lastHit: Pt = { x: 0, y: 0 }
   private lastPinchRatio = 0
   private lastContactRatio = 0
+  private lastInkJitter = 0
   private lastUiLabel = ''
   private hud: HTMLDivElement | null = null
   private hudAt = 0
@@ -278,6 +281,7 @@ export class GestureController {
     this.config = c
     this.stab.setStability(c.gestureStability)
     this.cursorFilter.reconfigure(c.minCutoff, c.beta)
+    this.inkFilter.reconfigure(c.writingStability)
     this.panFilter.reconfigure(c.minCutoff, c.beta)
   }
 
@@ -307,6 +311,7 @@ export class GestureController {
     }
     if (t - this.lastSeen > 250) {
       this.cursorFilter.reset()
+      this.inkFilter.reset()
       this.panFilter.reset()
     }
     const dt = Math.min(0.2, Math.max(1 / 120, (t - this.lastT) / 1000))
@@ -321,6 +326,10 @@ export class GestureController {
 
     const tip = this.toScreen(frame.lm[8])
     const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
+    // Aim stays responsive; ink gets its own conservative filter.
+    const ink = this.inkFilter.filterPoint(tip.x, tip.y, dt)
+    metrics.markInkMotion(this.inkFilter.restJitterPx, this.inkFilter.takeSpikes())
+    this.lastInkJitter = this.inkFilter.restJitterPx
     // Aim with the dot the user actually sees, not with the un-interpolated sample.
     const hitAt = this.target.currentCursorPoint?.() ?? cur
     this.lastHit = hitAt
@@ -332,7 +341,7 @@ export class GestureController {
       this.clearDwell()
       if (this.state !== 'LOW_CONFIDENCE') {
         this.setState('LOW_CONFIDENCE', frame.score)
-        this.endSession(t, cur, true)
+        this.endSession(t, ink, true)
       }
       this.target.setCursor(cur, 'hover', this.confidence)
       return
@@ -364,7 +373,7 @@ export class GestureController {
     const g = this.stab.update(gesture)
     if (g === 'pinch' && prev !== 'pinch') this.pinchStartAt = t
     if (g === 'pinch' && !this.session?.committed && !this.uiPinch && t - this.pinchStartAt > PINCH_REARM_MS) {
-      this.endSession(t, cur, true)
+      this.endSession(t, ink, true)
       this.stab.reset()
       this.pinchRearmAt = t + 250
       this.pinchStartAt = 0
@@ -425,15 +434,15 @@ export class GestureController {
 
     // Transitions are edge-triggered, so a held pose cannot re-fire the gesture.
     if (g !== prev) {
-      if (!this.uiPinch) this.exit(prev, t, cur)
-      this.enter(g, t, cur)
+      if (!this.uiPinch) this.exit(prev, t, ink)
+      this.enter(g, t, ink)
       this.active = g
       this.lastGestureChange = t
       this.onGesture?.(
         this.uiPinch ? 'UI click' : g === 'palm' && !this.writes(g) ? 'Palm (writing off)' : GESTURE_LABEL[g],
       )
     }
-    this.frame(g, t, cur, frame, dt)
+    this.frame(g, t, ink, cur, frame, dt)
   }
 
   /** Called from the engine's rAF loop: no stale coordinates may keep drawing alive. */
@@ -452,8 +461,8 @@ export class GestureController {
     this.onGesture?.('No hand')
   }
 
-  private endSession(t: number, cur: Pt | null, keepCursor: boolean) {
-    this.exit(this.active, t, cur)
+  private endSession(t: number, ink: Pt | null, keepCursor: boolean) {
+    this.exit(this.active, t, ink)
     this.active = 'none'
     this.stab.reset()
     this.prevPan = null
@@ -644,6 +653,7 @@ export class GestureController {
       `pinch   ${this.lastPinchRatio.toFixed(2)}  (enter ${this.config.pinchEnter.toFixed(2)}, exit ${this.config.pinchExit.toFixed(2)})`,
       `contact ${this.lastContactRatio.toFixed(2)}  (tip gap / index segment)`,
       `cursor  ${Math.round(this.lastHit.x)}, ${Math.round(this.lastHit.y)}`,
+      `ink     jitter ${this.lastInkJitter.toFixed(1)} px  (stability ${Math.round(this.config.writingStability)})`,
       `target  ${label(this.uiEl)}`,
       ...this.debugLog.map((s) => `  ${s}`),
     ].join('\n')
@@ -673,21 +683,21 @@ export class GestureController {
     this.thumbNear = near
   }
 
-  private enter(g: RawGesture, t: number, cur: Pt) {
+  private enter(g: RawGesture, t: number, ink: Pt) {
     if (this.uiPinch) return
-    if (g === 'pinch') this.session = { committed: false, t0: t, pending: [cur] }
+    if (g === 'pinch') this.session = { committed: false, t0: t, pending: [ink] }
     else if (g === 'palm' && this.palmWriting) {
-      this.target.pointerDown(cur)
+      this.target.pointerDown(ink)
       this.session = { committed: true, t0: t, pending: [] }
     } else if (g === 'peace') this.prevPan = null
   }
 
-  private exit(g: RawGesture, t: number, cur: Pt | null) {
+  private exit(g: RawGesture, t: number, ink: Pt | null) {
     if (this.writes(g) && this.session) {
       const s = this.session
       this.session = null
       if (s.committed) this.target.pointerUp(1)
-      else if (g === 'pinch' && cur) this.tapped(cur, t)
+      else if (g === 'pinch' && ink) this.tapped(ink, t)
     }
     if (g === 'peace') this.prevPan = null
   }
@@ -707,7 +717,7 @@ export class GestureController {
     }
   }
 
-  private frame(g: RawGesture, t: number, cur: Pt, f: HandFrame, dt: number) {
+  private frame(g: RawGesture, t: number, ink: Pt, cur: Pt, f: HandFrame, dt: number) {
     if (this.uiPinch) {
       this.target.setCursor(cur, 'ui', f.score)
       return
@@ -721,16 +731,18 @@ export class GestureController {
         }
         const s = this.session
         if (!s.committed) {
-          s.pending.push(cur)
+          s.pending.push(ink)
           const start = s.pending[0]
-          if (t - s.t0 >= PINCH_COMMIT_MS || Math.hypot(cur.x - start.x, cur.y - start.y) > PINCH_COMMIT_PX) {
+          if (t - s.t0 >= PINCH_COMMIT_MS || Math.hypot(ink.x - start.x, ink.y - start.y) > PINCH_COMMIT_PX) {
             this.target.pointerDown(start)
             for (let i = 1; i < s.pending.length; i++) this.target.pointerMove(s.pending[i])
             s.pending = []
             s.committed = true
           }
-        } else this.target.pointerMove(cur)
-        this.target.setCursor(cur, 'down', f.score)
+        }
+        // Committed points are emitted by the cursor layer's rAF tick from the
+        // same timestamped observations the dot uses. No detection-rate ink here.
+        this.target.setCursor(ink, 'down', f.score)
         return
       }
       case 'peace': {

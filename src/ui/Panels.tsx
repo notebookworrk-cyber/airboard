@@ -129,8 +129,26 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
                   format={(v) => String(Math.round(v))}
                   onChange={(v) => patch({ minCutoff: Number((3 - (v / 100) * 2.7).toFixed(3)) })}
                 />
+                <Slider
+                  label="Writing smoothness"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={config.writingStability}
+                  format={(v) => String(Math.round(v))}
+                  onChange={(v) => patch({ writingStability: v })}
+                />
+                <p className="hint">Applies to the pen only. Higher values steady your handwriting; the cursor keeps its own, more responsive smoothing.</p>
                 <Slider label="Stability" min={0.5} max={3} step={0.1} value={config.gestureStability} onChange={(v) => patch({ gestureStability: v })} />
-                <Slider label="Responsiveness" min={0.2} max={5} step={0.1} value={config.beta} onChange={(v) => patch({ beta: v })} />
+                <Slider
+                  label="Responsiveness"
+                  min={0.001}
+                  max={0.05}
+                  step={0.001}
+                  value={config.beta}
+                  format={(v) => v.toFixed(3)}
+                  onChange={(v) => patch({ beta: v })}
+                />
                 {(() => {
                   const r = reachRegion(config.bounds, config.sensitivity)
                   return <p className="hint">Mapping: gain {r.gainX.toFixed(1)}× / {r.gainY.toFixed(1)}× · reach {r.x0.toFixed(2)}–{r.x1.toFixed(2)}, {r.y0.toFixed(2)}–{r.y1.toFixed(2)}. Gain above 2× means a small hand movement covers a lot of screen.</p>
@@ -452,6 +470,7 @@ export function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
       {row('Inference', `${m.inferMs.toFixed(1)} ms · p50 ${m.inferP50.toFixed(1)} · p95 ${m.inferP95.toFixed(1)}`)}
       {row('Capture → detect*', `${m.detectMs.toFixed(0)} ms · p50 ${m.detectP50.toFixed(0)} · p95 ${m.detectP95.toFixed(0)}`)}
       {row('Cursor delay*', `${m.paintDelayMs.toFixed(0)} ms`)}
+      {row('Ink jitter', `${m.inkJitterPx.toFixed(1)} px · ${m.inkSpikes} spikes`, m.inkJitterPx <= 2)}
       {row('Dropped', String(m.dropped))}
       {row('Confidence', m.confidence.toFixed(2))}
       {row('State', m.state)}

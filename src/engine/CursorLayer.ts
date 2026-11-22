@@ -1,6 +1,6 @@
 import { metrics } from '../tracking/metrics'
 import { ObservationBuffer } from '../tracking/interpolate'
-import type { CursorMode } from './types'
+import type { CursorMode, Pt } from './types'
 
 export type CursorVisual = 'hover' | 'click' | 'drawing' | 'erasing' | 'selected' | 'pan' | 'lost'
 
@@ -36,6 +36,8 @@ export class CursorLayer {
   private lastY = -Infinity
   private flashAt = 0
   private staleMs = 250
+  /** Display-rate ink sink: receives only real, non-extrapolated samples. */
+  private inkSink: ((p: Pt) => void) | null = null
 
   constructor(
     private container: HTMLElement,
@@ -83,6 +85,11 @@ export class CursorLayer {
     this.staleMs = ms
   }
 
+  /** Called once per cursor paint while a gesture-driven stroke is active. */
+  setInkSink(fn: ((p: Pt) => void) | null) {
+    this.inkSink = fn
+  }
+
   reset() {
     this.obs.clear()
     this.visible = false
@@ -123,6 +130,10 @@ export class CursorLayer {
     ctx.clearRect(0, 0, this.size, this.size)
 
     const stale = this.obs.stale(now, this.staleMs)
+    // Emit ink from the same timestamped observations the dot renders from.
+    // This gives the stroke display-rate density instead of detection-rate steps,
+    // and guarantees ink stops the instant tracking becomes stale.
+    if (this.mode === 'down' && !stale && !s.extrapolated) this.inkSink?.({ x: s.x, y: s.y })
     const low = this.confidence < 0.55
     const visual: CursorVisual = stale || low
       ? 'lost'

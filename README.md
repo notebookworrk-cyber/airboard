@@ -44,6 +44,20 @@ Pinch ratios vary widely between people, cameras and hand angles, so fixed 0.35/
 
 A single motion system now covers every interactive icon in the app: fast hover lift, press sink, spring-settled selection, muted disabled state, restrained per-tool activation, and short staggered flyout entrances. All of it uses `transform`/`opacity` only. It is disabled by the OS reduced-motion preference, the new Settings → Hand → **Reduce decorative motion** toggle, and automatically in Performance mode. None of it touches the tracking or cursor loop.
 
+### 1.4 — writing stabiliser (shaky handwriting)
+
+Aiming and inking need different filters. The cursor keeps its responsive One-Euro settings; the pen now uses a second, deliberately stiff stabiliser (`smoothing.ts`) because One-Euro's `beta` opens the filter with speed — exactly when you write. The new path:
+
+- low-cutoff, low-beta One-Euro for ink, so writing speed no longer lets landmark noise into the stroke;
+- an innovation gate that snaps to the trusted point on a one-frame landmark spike, with a speed-dependent threshold so fast flicks are never clipped;
+- a ~1.5 px deadband for a still hand, and short damped velocity prediction so the extra smoothing does not feel laggy;
+- a smoothed/clamped `dt` so variable 15–25 fps inference does not change filter strength every frame;
+- monotone cubic interpolation and a 30 ms extrapolation cap, so the dot cannot overshoot a noisy sample.
+
+Ink is now emitted from the cursor's display-rate samples rather than from detection frames, so the line has ~60 points/s density and stops the moment observations go stale. Settings → Hand → **Writing smoothness** (default 70) trades precision for steadiness; the cursor's own sliders are unchanged. The old Responsiveness slider started at 0.2 while the safe default is 0.012 — its range is now 0.001–0.05 and saved 0.2+ values are clamped when loaded.
+
+Diagnostics and the input HUD now show measured rest-level ink jitter (px) and rejected spikes. These are real output measurements, not estimates.
+
 ## Tools
 
 Ballpoint, pencil, marker, brush (speed-dependent width), calligraphy, neon, highlighter, laser (fading, not saved), point/stroke/area eraser, line, arrow, rectangle, rounded rectangle, ellipse, triangle, polygon, connector, text, sticky notes, lasso, image insertion, selection handles (move/resize/rotate), crop, flip, spatial image mode, group/ungroup, layer order, lock, duplicate, copy/paste, undo/redo.
@@ -56,9 +70,10 @@ Keyboard: `V S P N M B C G H J E L A R D O Y Q K T U` tools, `I` image, `Space`-
 
 - `HandTracker.ts` — camera, GPU→CPU fallback, per-frame confidence/handedness, adaptive resolution (640 → 480 → 360) driven by measured inference time.
 - `gestures.ts` — pinch hysteresis, finger-extension classifier, stabiliser, explicit hand states (`SEARCHING`, `TRACKING`, `LOW_CONFIDENCE`, `TRACKING_LOST`, `REACQUIRING`), double-thumb detector, UI hit-testing.
-- `config.ts` — dominant hand, mirror, cursor speed, dwell click, learned pinch thresholds, reduce-motion, smoothing, stability, calibration bounds; persisted in localStorage.
-- `metrics.ts` — three independent FPS counters plus tracking-FPS minimum, inference and capture→detect p50/p95, dropped frames, latency estimates, busy estimate and heap.
-- `interpolate.ts` — timestamped observation buffer used only by the cursor renderer. It resamples real detections in time; interpolated points are never counted as detections.
+- `config.ts` — dominant hand, mirror, cursor speed, dwell click, learned pinch thresholds, reduce-motion, cursor smoothing, writing smoothness, stability, calibration bounds; persisted in localStorage.
+- `smoothing.ts` — One-Euro for the cursor, plus the separate writing stabiliser (low-cutoff filter, spike gate, deadband, damped prediction).
+- `metrics.ts` — three independent FPS counters plus tracking-FPS minimum, inference and capture→detect p50/p95, measured ink jitter and spikes, dropped frames, latency estimates, busy estimate and heap.
+- `interpolate.ts` — timestamped observation buffer shared by the cursor renderer and the ink emitter. It resamples real detections in time with monotone tangents; interpolated points are never counted as detections.
 
 The diagnostics panel (top-right gauge button) reports **three separate numbers**:
 
@@ -119,6 +134,8 @@ Synthetic document of committed strokes, dotted background, dev build:
 A 5-minute active writing/erasing soak (synthetic 30 Hz input, alternating tools) averaged **16.65 ms/frame with p95 16.9 ms**; JS heap moved from ~14 MB to ~35 MB with GC sawtooth rather than monotonic growth.
 
 After 1.3, a 46-second synthetic soak (pen → eraser → idle, 30 Hz) measured cursor paint rate **60/s** at **0.11 ms p95**, canvas **9.5 paints/s** averaged over the three phases, heap **52.7 → 52.9 MB** with no growth trend and no long tasks reported. This is a shorter soak than the 5-minute baseline and is **not** a webcam test.
+
+The 1.4 writing stabiliser was checked with **synthetic landmark noise only**: ±2 video px at 30 Hz (≈4–5 screen px of injected shake) produced a 67-point horizontal stroke whose vertical deviation stayed within **399–400 px** (RMS **0.46 px**), and a still hand measured **0.63 px** rest jitter. Tracking loss stopped ink immediately with no growth after re-acquisition. These numbers are from the in-app synthetic frame hook, **not** a webcam; real-camera steadiness and perceived latency remain unverified.
 
 Hand-tracking FPS is not reported here: the embedded test browser denies camera permission on every origin. The 30 FPS tracking target must be verified with a real webcam; the dashboard gives the exact counter to read.
 
