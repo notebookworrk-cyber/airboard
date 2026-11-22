@@ -32,8 +32,8 @@ export class CursorLayer {
   private size = MIN_SIZE
   private x = 0
   private y = 0
-  private lastX = NaN
-  private lastY = NaN
+  private lastX = -Infinity
+  private lastY = -Infinity
   private flashAt = 0
   private staleMs = 250
 
@@ -103,7 +103,7 @@ export class CursorLayer {
     if (!s) return false
     this.x = s.x
     this.y = s.y
-    if (Math.abs(s.x - this.lastX) > 0.1 || Math.abs(s.y - this.lastY) > 0.1) {
+    if (!Number.isFinite(this.lastX) || Math.abs(s.x - this.lastX) > 0.1 || Math.abs(s.y - this.lastY) > 0.1) {
       this.canvas.style.transform = `translate3d(${(s.x - this.size / 2).toFixed(2)}px, ${(s.y - this.size / 2).toFixed(2)}px, 0)`
       this.lastX = s.x
       this.lastY = s.y
