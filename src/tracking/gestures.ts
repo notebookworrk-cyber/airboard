@@ -45,7 +45,9 @@ const PINKY_PIP = 18
 const PINKY_TIP = 20
 
 export const PINCH_ENTER = 0.35
-export const PINCH_EXIT = 0.52
+// A wide enter/exit gap can leave the controller latched in "pinch" when a
+// relaxed hand never opens past the exit threshold — no gesture edges, no clicks.
+export const PINCH_EXIT = 0.45
 
 export interface Classification {
   gesture: RawGesture
@@ -149,6 +151,13 @@ const UI_RELEASE_PAD = 22
 const UI_MAGNET_IN = 44
 const UI_MAGNET_OUT = 72
 const DWELL_MS = 700
+// In the toolbar band the nearest button is chosen by horizontal position
+// alone, so aiming never depends on vertical jitter or cursor gain.
+const UI_RAIL_BAND = 48
+const UI_RAIL_X = 64
+const DWELL_MOVE_PX = 14
+// Force-release a pinch held this long without drawing, so it can re-arm.
+const PINCH_REARM_MS = 3000
 const DOUBLE_TAP_MS = 520
 const DOUBLE_TAP_PX = 70
 const LOW_CONFIDENCE = 0.55
@@ -212,6 +221,16 @@ export class GestureController {
   private dwellEl: HTMLElement | null = null
   private dwellAt = 0
   private dwellFired = false
+  private uiPressFired = false
+  private lastDwellPoint: Pt | null = null
+  private pinchStartAt = 0
+  private pinchRearmAt = 0
+  private lastHit: Pt = { x: 0, y: 0 }
+  private lastPinchRatio = 0
+  private lastUiLabel = ''
+  private hud: HTMLDivElement | null = null
+  private hudAt = 0
+  private debugLog: string[] = []
   private lastClickAt = 0
   private confidence = 1
   private thumbNear = false
@@ -279,8 +298,10 @@ export class GestureController {
     const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
     // Aim with the dot the user actually sees, not with the un-interpolated sample.
     const hitAt = this.target.currentCursorPoint?.() ?? cur
+    this.lastHit = hitAt
     this.cursorShown = true
     this.confidence = frame.score
+    this.syncHud()
 
     if (frame.score < LOW_CONFIDENCE) {
       this.clearDwell()
@@ -301,15 +322,31 @@ export class GestureController {
 
     this.detectThumb(frame, t, cur)
 
-    const { gesture } = classify(frame, this.stab.stable === 'pinch')
+    const classified = classify(frame, this.stab.stable === 'pinch')
+    this.lastPinchRatio = classified.pinch
+    let gesture = classified.gesture
+    // A held pose that never opens would otherwise never produce another edge.
+    if (t < this.pinchRearmAt && gesture === 'pinch') gesture = 'none'
+    this.lastUiLabel = this.uiEl?.getAttribute('aria-label') || this.uiEl?.tagName?.toLowerCase() || ''
+
     const prev = this.stab.stable
     const g = this.stab.update(gesture)
+    if (g === 'pinch' && prev !== 'pinch') this.pinchStartAt = t
+    if (g === 'pinch' && !this.session?.committed && !this.uiPinch && t - this.pinchStartAt > PINCH_REARM_MS) {
+      this.endSession(t, cur, true)
+      this.stab.reset()
+      this.pinchRearmAt = t + 250
+      this.pinchStartAt = 0
+      this.debugEvent('pinch re-armed')
+    }
+
     const rawUi = this.findUi(hitAt, UI_HIT_RADIUS)
     const control = rawUi && rawUi.matches('button,input,select,textarea,a,label,[role="button"]') ? rawUi : null
     if (control) this.magnetEl = null
     this.uiEl = control ?? this.findMagnet(hitAt)
+    this.lastUiLabel = this.uiEl?.getAttribute('aria-label') || this.uiEl?.tagName?.toLowerCase() || ''
     this.setHover(this.uiEl)
-    this.updateDwell(t, g)
+    this.updateDwell(t, hitAt)
 
     // A pinch belongs to a control only while it is still essentially stationary.
     // Moving further is a drawing gesture, so the canvas keeps ownership.
@@ -318,26 +355,42 @@ export class GestureController {
         Math.hypot(hitAt.x - this.uiPinchOrigin.x, hitAt.y - this.uiPinchOrigin.y) > PINCH_COMMIT_PX) {
       this.uiPinch = null
       this.uiPinchOrigin = null
+      this.debugEvent('UI pinch moved → canvas')
     }
     if (g === 'pinch' && this.uiEl && !this.uiPinch && !this.session?.committed) {
       if (this.session) this.session = null
       this.uiPinch = this.uiEl
       this.uiPinchOrigin = { ...hitAt }
+      // Activate on press: releasing an air pinch always drifts, so waiting for
+      // a precise release silently dropped most clicks. Sliders stay drag-only.
+      const isRange = this.uiEl instanceof HTMLInputElement && this.uiEl.type === 'range'
+      if (!isRange && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+        this.lastClickAt = t
+        this.uiPressFired = true
+        this.uiEl.click()
+        this.target.flashClick?.()
+        this.onGesture?.('UI click')
+        this.debugEvent(`press ${this.lastUiLabel}`)
+      }
     }
     if (this.uiPinch && this.uiEl === this.uiPinch) this.setUiValue(this.uiPinch, hitAt)
     if (g !== 'pinch' && this.uiPinch) {
       const el = this.uiPinch
+      const pressed = this.uiPressFired
       this.uiPinch = null
       this.uiPinchOrigin = null
-      // Only click if the pinch is released over the same control it started on.
+      this.uiPressFired = false
+      // A control captured while already pinching still activates on release.
       const overTarget = el === this.magnetEl || this.withinControl(el, hitAt, UI_RELEASE_PAD)
-      if (el.isConnected && overTarget && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+      if (el.isConnected && !pressed && overTarget && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
         this.lastClickAt = t
         el.click()
         this.target.flashClick?.()
         this.onGesture?.('UI click')
+        this.debugEvent(`release ${this.lastUiLabel}`)
       }
     }
+    if (g !== 'pinch') this.uiPressFired = false
 
     // Transitions are edge-triggered, so a held pose cannot re-fire the gesture.
     if (g !== prev) {
@@ -375,6 +428,9 @@ export class GestureController {
     this.prevPan = null
     this.uiPinch = null
     this.uiPinchOrigin = null
+    this.uiPressFired = false
+    this.lastDwellPoint = null
+    this.pinchStartAt = 0
     this.magnetEl = null
     this.clearDwell()
     this.setHover(null)
@@ -397,9 +453,30 @@ export class GestureController {
     return g === 'pinch' || (g === 'palm' && this.palmWriting)
   }
 
+  /** In the toolbar band, pick a tool by horizontal position only. */
+  private toolbarRail(p: Pt): HTMLElement | null {
+    if (typeof document === 'undefined') return null
+    const bar = document.querySelector<HTMLElement>('.toolbar')
+    if (!bar) return null
+    const r = bar.getBoundingClientRect()
+    if (p.y < r.top - UI_RAIL_BAND || p.y > r.bottom + UI_RAIL_BAND) return null
+    let best: HTMLElement | null = null
+    let bestD = UI_RAIL_X
+    for (const el of bar.querySelectorAll<HTMLElement>('button, [role="button"]')) {
+      if (el.hasAttribute('disabled')) continue
+      const q = el.getBoundingClientRect()
+      if (q.width < 1) continue
+      const d = Math.abs(p.x - (q.left + q.width / 2))
+      if (d < bestD) { bestD = d; best = el }
+    }
+    return best
+  }
+
   /** Hit-test the finger point plus a small neighbourhood, so small buttons are reachable. */
   private findUi(p: Pt, radius = 0): HTMLElement | null {
     if (typeof document === 'undefined') return null
+    const rail = this.toolbarRail(p)
+    if (rail) return rail
     const probes: Pt[] = [p]
     if (radius > 0) {
       probes.push(
@@ -443,9 +520,16 @@ export class GestureController {
     return best
   }
 
-  /** Hover a control briefly to click it — no pinch needed. */
-  private updateDwell(t: number, g: RawGesture) {
-    const el = this.config.dwellClick && g !== 'pinch' && !this.uiPinch && !this.session ? this.uiEl : null
+  /** Hover a control briefly to click it — no pinch needed, no gesture label required. */
+  private updateDwell(t: number, p: Pt) {
+    // A moving cursor is aiming or drawing, not dwelling. A stuck "pinch" label
+    // must not disable dwell — that was the reason selection silently failed.
+    const still = !this.lastDwellPoint ||
+      Math.hypot(p.x - this.lastDwellPoint.x, p.y - this.lastDwellPoint.y) <= DWELL_MOVE_PX
+    this.lastDwellPoint = { ...p }
+    const allowed = this.config.dwellClick && !this.uiPinch && !this.uiPressFired &&
+      !this.session?.committed && still
+    const el = allowed ? this.uiEl : null
     if (el !== this.dwellEl) {
       this.clearDwell()
       if (el) {
@@ -464,6 +548,7 @@ export class GestureController {
       el.click()
       this.target.flashClick?.()
       this.onGesture?.('Dwell click')
+      this.debugEvent(`dwell ${el.getAttribute('aria-label') || el.tagName.toLowerCase()}`)
     }
   }
 
@@ -498,6 +583,38 @@ export class GestureController {
     setter?.call(el, String(value))
     el.dispatchEvent(new Event('input', { bubbles: true }))
     el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  private debugEvent(s: string) {
+    this.debugLog.unshift(`${Math.round(performance.now() % 100000)} ${s}`)
+    if (this.debugLog.length > 5) this.debugLog.pop()
+  }
+
+  /** Optional live readout: gesture, pinch ratio, dot position and target. */
+  private syncHud() {
+    if (typeof document === 'undefined') return
+    let on = false
+    try { on = localStorage.getItem('airboard.hud') === '1' } catch { /* storage disabled */ }
+    if (!on) {
+      if (this.hud) { this.hud.remove(); this.hud = null }
+      return
+    }
+    if (!this.hud) {
+      this.hud = document.createElement('div')
+      this.hud.className = 'input-hud'
+      document.body.appendChild(this.hud)
+    }
+    const now = performance.now()
+    if (now - this.hudAt < 100) return
+    this.hudAt = now
+    const label = (el: HTMLElement | null) => el?.getAttribute('aria-label') || el?.tagName?.toLowerCase() || '—'
+    this.hud.textContent = [
+      `state   ${this.state} / ${this.stab.stable}`,
+      `pinch   ${this.lastPinchRatio.toFixed(2)}  (enter ${PINCH_ENTER}, exit ${PINCH_EXIT})`,
+      `cursor  ${Math.round(this.lastHit.x)}, ${Math.round(this.lastHit.y)}`,
+      `target  ${label(this.uiEl)}`,
+      ...this.debugLog.map((s) => `  ${s}`),
+    ].join('\n')
   }
 
   /** The element under the finger gets a subtle ring so a pinch has a visible target. */

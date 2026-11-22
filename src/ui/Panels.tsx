@@ -30,6 +30,9 @@ interface SettingsProps {
 export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate, onBoards, onHelp, onTutorial }: SettingsProps) {
   const state = engine.getState()
   const [tab, setTab] = useState<'appearance' | 'hand' | 'system'>('appearance')
+  const [hud, setHud] = useState(() => {
+    try { return localStorage.getItem('airboard.hud') === '1' } catch { return false }
+  })
   const patch = (p: Partial<TrackingConfig>) => {
     const next = { ...config, ...p }
     saveTrackingConfig(next)
@@ -103,6 +106,14 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
                 <Toggle label="Open-palm writing" checked={config.palmWriting} onChange={(v) => patch({ palmWriting: v })} />
                 <Toggle label="Double-thumb selection (experimental)" checked={config.doubleThumb} onChange={(v) => patch({ doubleThumb: v })} />
                 <Toggle label="Show landmarks in preview" checked={config.showLandmarks} onChange={(v) => patch({ showLandmarks: v })} />
+                <Toggle
+                  label="Show input diagnostics"
+                  checked={hud}
+                  onChange={(v) => {
+                    try { localStorage.setItem('airboard.hud', v ? '1' : '0') } catch { /* storage disabled */ }
+                    setHud(v)
+                  }}
+                />
               </Section>
               <Section title="Cursor">
                 <Slider label="Cursor speed" min={0.2} max={1} step={0.02} value={config.sensitivity} onChange={(v) => patch({ sensitivity: v })} />

@@ -23,15 +23,20 @@ The hand model is vendored in `public/models/`, so tracking itself works offline
 | Double pinch | Alternative selection shortcut |
 | Pinch over a toolbar control | Activates the control instead of drawing behind it; drag on sliders to change values |
 | Rest the cursor on a control for 0.7 s | Dwell-clicks it — no pinch needed (on by default, Settings → Hand) |
+| Pinch in the bottom toolbar band | The nearest tool is picked by horizontal position, so aiming cannot miss |
 | Pinch that moves onto a control | Clicks the control instead of drawing (unless a stroke was already committed) |
 
 Gesture priority: tracking lost → peace pan → selection drag → eraser → drawing → cursor. Poses are stabilised across frames and edge-tracked, so holding a gesture cannot re-trigger it. Low confidence and reacquisition suppress drawing.
 
-A pinch held still for up to ~360 ms is a click; moving more than 36 px starts drawing immediately, so a deliberate hold never feels laggy but hand jitter while aiming cannot create ink. UI controls take priority over canvas ink: hit-testing uses the **exact dot you see**, samples a 10 px neighbourhood, then magnetically snaps to a nearby tool/settings control (44 px capture, 72 px release hysteresis). A pinch belongs to that control only while it stays within 36 px of its origin; moving further draws on the canvas. Release within 22 px (or on the snapped control) clicks it, and sliders follow the finger's horizontal position.
+A UI click fires **on pinch press**, not on release: releasing an air pinch always drifts, so waiting for a precise release silently dropped most clicks. Moving more than 36 px hands control back to the canvas, which starts ink immediately. In the bottom toolbar band, the nearest tool is chosen by horizontal position alone, ignoring vertical jitter. Elsewhere, hit-testing uses the **exact dot you see**, samples a 10 px neighbourhood, and magnetically snaps to a nearby tool/settings control (44 px capture, 72 px release hysteresis). Sliders are still drag-only and follow the finger's horizontal position.
 
 **Cursor speed** replaces the old sensitivity slider: 0.2 is slow/precise, 1.0 uses the full calibrated reach. Lower speeds expand the effective camera region around its centre, so the dot travels less for the same hand movement **while the whole screen remains reachable**. Calibration now requires a real sweep and enforces a minimum reach, so a small recorded box can no longer multiply tiny hand movements into screen-wide jumps. Settings shows the live gain and reach; a gain above 2× means aiming will be twitchy. Legacy configs saved with the old >1 sensitivity migrate to the new slow default.
 
-**Dwell-to-click** (on by default) fires after 0.7 s of hover over a control, with a filling ring as feedback. It is the reliable fallback when pinch detection is inconsistent. Disable it in Settings → Hand if stray clicks occur.
+**Dwell-to-click** (on by default) fires after 0.7 s of a nearly stationary hover over a control, with a filling ring as feedback. It is independent of the gesture label: a hand that stays classified as `pinch` no longer blocks selection. It is skipped while drawing or just after a press-click, so it cannot double-fire. Disable it in Settings → Hand if stray clicks occur.
+
+A pinch held continuously for 3 s without drawing is force-released so the gesture can re-arm — otherwise a relaxed hand that never opens past the exit threshold would stay in `pinch` forever and never produce another click edge.
+
+**Input diagnostics**: Settings → Hand → "Show input diagnostics" displays a live overlay with the state, raw gesture, pinch ratio, cursor position, the control under the cursor, and the last five activations (`press`, `release`, `dwell`). Use it to tell a targeting problem from a gesture-classification problem.
 
 ## Tools
 
