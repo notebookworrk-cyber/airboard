@@ -114,10 +114,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [say])
 
+  const previousHand = useRef(config.dominantHand)
   useEffect(() => {
     if (!tracking) return
     tracking.controller.setConfig(config)
     tracking.tracker.setConfig(config)
+    if (previousHand.current !== config.dominantHand) {
+      previousHand.current = config.dominantHand
+      if (tracking.tracker.isRunning) tracking.tracker.restart()
+    }
   }, [config, tracking])
 
   useEffect(() => {

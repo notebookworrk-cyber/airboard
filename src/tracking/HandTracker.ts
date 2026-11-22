@@ -73,6 +73,18 @@ export class HandTracker {
     return this.stream
   }
 
+  get isRunning() {
+    return this.running
+  }
+
+  /** Rebuild the detector after a hand-preference change. */
+  restart() {
+    const v = this.video
+    if (!v || !this.running) return
+    this.stop()
+    void this.start(v)
+  }
+
   setConfig(c: TrackingConfig) {
     const prev = this.config
     this.config = c
