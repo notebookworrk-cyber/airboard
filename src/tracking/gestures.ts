@@ -1,4 +1,6 @@
 import type { CursorMode, Pt } from '../engine/types'
+import { DEFAULT_TRACKING_CONFIG, type TrackingConfig } from './config'
+import { metrics } from './metrics'
 import { OneEuro2D } from './smoothing'
 
 export interface Landmark {
@@ -13,16 +15,22 @@ export interface HandFrame {
   /** video size in pixels (landmarks are normalised, so we need it for true distances) */
   vw: number
   vh: number
+  /** MediaPipe hand-presence confidence for the selected hand */
+  score: number
+  handedness: 'Left' | 'Right' | ''
+  /** timestamp of the detection */
+  t: number
 }
 
 export type RawGesture = 'pinch' | 'peace' | 'palm' | 'point' | 'none'
+export type HandState = 'SEARCHING' | 'TRACKING' | 'LOW_CONFIDENCE' | 'TRACKING_LOST' | 'REACQUIRING'
 
 /* ───────────────────────── classification ───────────────────────── */
 
-// MediaPipe landmark indices
 const WRIST = 0
 const THUMB_IP = 3
 const THUMB_TIP = 4
+const INDEX_MCP = 5
 const INDEX_PIP = 6
 const INDEX_TIP = 8
 const MIDDLE_MCP = 9
@@ -51,7 +59,6 @@ export function classify(f: HandFrame, wasPinching: boolean): Classification {
 
   if (pinch < (wasPinching ? PINCH_EXIT : PINCH_ENTER)) return { gesture: 'pinch', pinch }
 
-  // a finger is "extended" when its tip is clearly farther from the wrist than its PIP joint
   const ext = (tip: number, pip: number) => d(tip, WRIST) > d(pip, WRIST) * 1.1
   const index = ext(INDEX_TIP, INDEX_PIP)
   const middle = ext(MIDDLE_TIP, MIDDLE_PIP)
@@ -68,13 +75,18 @@ export function classify(f: HandFrame, wasPinching: boolean): Classification {
 
 /* ───────────────────────── stabiliser ───────────────────────── */
 
-/** Frames a new gesture must persist before it becomes the active one (~30 FPS). */
 const ENTER_FRAMES: Record<RawGesture, number> = { pinch: 2, point: 3, none: 3, peace: 4, palm: 6 }
 
 export class GestureStabilizer {
   stable: RawGesture = 'none'
   private cand: RawGesture = 'none'
   private count = 0
+
+  constructor(private stability = 1) {}
+
+  setStability(v: number) {
+    this.stability = Math.max(0.5, Math.min(3, v))
+  }
 
   update(raw: RawGesture): RawGesture {
     if (raw === this.stable) {
@@ -88,7 +100,7 @@ export class GestureStabilizer {
       this.count = 1
     }
     // letting go of a pinch should stop the ink quickly
-    const need = this.stable === 'pinch' ? 2 : ENTER_FRAMES[raw]
+    const need = this.stable === 'pinch' ? 2 : Math.max(1, Math.round(ENTER_FRAMES[raw] * this.stability))
     if (this.count >= need) {
       this.stable = raw
       this.count = 0
@@ -105,7 +117,6 @@ export class GestureStabilizer {
 
 /* ───────────────────────── controller ───────────────────────── */
 
-/** The slice of the whiteboard engine that hand gestures drive. */
 export interface GestureTarget {
   size: { w: number; h: number }
   pointerDown(p: Pt): void
@@ -117,13 +128,14 @@ export interface GestureTarget {
   tap(p: Pt): void
 }
 
-/** Part of the camera frame that maps to the whole canvas (keeps edges reachable). */
-const ACTIVE = { x0: 0.14, x1: 0.86, y0: 0.1, y1: 0.78 }
 const LOST_MS = 220
+const CURSOR_HIDE_MS = 500
 const PINCH_COMMIT_MS = 110
 const PINCH_COMMIT_PX = 18
 const DOUBLE_TAP_MS = 520
 const DOUBLE_TAP_PX = 70
+const LOW_CONFIDENCE = 0.55
+const REACQUIRE_MS = 260
 
 export const GESTURE_LABEL: Record<RawGesture, string> = {
   pinch: 'Pinch',
@@ -134,28 +146,68 @@ export const GESTURE_LABEL: Record<RawGesture, string> = {
 }
 
 export class GestureController {
-  /** called only when the active gesture (or a one-off event like "Select") changes */
   onGesture?: (label: string) => void
-  palmWriting = true
+  onState?: (state: HandState, score: number) => void
 
-  private stab = new GestureStabilizer()
+  private stab: GestureStabilizer
   private cursorFilter = new OneEuro2D(1.2, 0.012)
   private panFilter = new OneEuro2D(1.0, 0.01)
+  private config: TrackingConfig = { ...DEFAULT_TRACKING_CONFIG }
   private lastT = 0
   private lastSeen = 0
   private active: RawGesture = 'none'
+  private state: HandState = 'SEARCHING'
+  private reacquireAt = 0
+  private lastGestureChange = 0
+  private cursorShown = false
 
-  // pinch / palm drawing session
   private session: { committed: boolean; t0: number; pending: Pt[] } | null = null
   private prevPan: Pt | null = null
   private lastTap: { t: number; p: Pt } | null = null
+  private uiEl: HTMLElement | null = null
+  private uiPinch: HTMLElement | null = null
+  private thumbNear = false
+  private lastThumbTap = 0
 
-  constructor(private target: GestureTarget) {}
+  constructor(private target: GestureTarget, config?: TrackingConfig) {
+    this.stab = new GestureStabilizer(config?.gestureStability ?? 1)
+    this.setConfig(config ?? DEFAULT_TRACKING_CONFIG)
+  }
+
+  get palmWriting() {
+    return this.config.palmWriting
+  }
+
+  set palmWriting(v: boolean) {
+    this.config.palmWriting = v
+  }
+
+  setConfig(c: TrackingConfig) {
+    this.config = c
+    this.stab.setStability(c.gestureStability)
+    this.cursorFilter.reconfigure(c.minCutoff, c.beta)
+    this.panFilter.reconfigure(c.minCutoff, c.beta)
+  }
+
+  private setState(s: HandState, score = 0) {
+    this.state = s
+    metrics.setState(s)
+    metrics.setConfidence(score)
+    this.onState?.(s, score)
+  }
 
   /** Feed one tracking result (or null when no hand is visible). */
   update(frame: HandFrame | null, t: number) {
     if (!frame) {
-      if (this.active !== 'none' && t - this.lastSeen > LOST_MS) this.releaseAll()
+      if (this.state !== 'TRACKING_LOST' && this.state !== 'SEARCHING' && t - this.lastSeen > LOST_MS) {
+        this.endSession(t, null, false)
+        this.setState('TRACKING_LOST')
+        this.onGesture?.('No hand')
+      }
+      if (this.cursorShown && t - this.lastSeen > CURSOR_HIDE_MS) {
+        this.target.setCursor(null)
+        this.cursorShown = false
+      }
       return
     }
     if (t - this.lastSeen > 350) {
@@ -165,44 +217,125 @@ export class GestureController {
     const dt = Math.min(0.2, Math.max(1 / 120, (t - this.lastT) / 1000))
     this.lastT = t
     this.lastSeen = t
+    metrics.setConfidence(frame.score)
+
+    if (this.state === 'TRACKING_LOST' || this.state === 'SEARCHING') {
+      this.setState('REACQUIRING', frame.score)
+      this.reacquireAt = t
+    }
+
+    const tip = this.toScreen(frame.lm[8])
+    const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
+    this.cursorShown = true
+    metrics.markCursorLatency(Math.max(0, t - frame.t))
+
+    if (frame.score < LOW_CONFIDENCE) {
+      if (this.state !== 'LOW_CONFIDENCE') {
+        this.setState('LOW_CONFIDENCE', frame.score)
+        this.endSession(t, cur, true)
+      }
+      this.target.setCursor(cur, 'hover')
+      return
+    }
+
+    if (this.state === 'REACQUIRING' && t - this.reacquireAt < REACQUIRE_MS) {
+      this.target.setCursor(cur, 'hover')
+      return
+    }
+    if (this.state !== 'TRACKING') this.setState('TRACKING', frame.score)
+
+    this.detectThumb(frame, t, cur)
 
     const { gesture } = classify(frame, this.stab.stable === 'pinch')
     const prev = this.stab.stable
     const g = this.stab.update(gesture)
+    this.uiEl = this.findUi(cur)
 
-    const tip = this.toScreen(frame.lm[8])
-    const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
+    if (g === 'pinch' && this.uiEl && prev !== 'pinch') this.uiPinch = this.uiEl
+    if (g !== 'pinch' && this.uiPinch) {
+      const el = this.uiPinch
+      this.uiPinch = null
+      if (el.isConnected) el.click()
+      this.onGesture?.('UI click')
+    }
 
+    // Transitions are edge-triggered, so a held pose cannot re-fire the gesture.
     if (g !== prev) {
-      this.exit(prev, t, cur)
+      if (!this.uiPinch) this.exit(prev, t, cur)
       this.enter(g, t, cur)
       this.active = g
-      this.onGesture?.(GESTURE_LABEL[g])
+      this.lastGestureChange = t
+      this.onGesture?.(
+        this.uiPinch ? 'UI click' : g === 'palm' && !this.writes(g) ? 'Palm (writing off)' : GESTURE_LABEL[g],
+      )
     }
     this.frame(g, t, cur, frame, dt)
   }
 
   releaseAll() {
-    this.exit(this.active, performance.now(), null)
+    this.endSession(performance.now(), null, false)
+    this.setState('TRACKING_LOST')
+    this.onGesture?.('No hand')
+  }
+
+  private endSession(t: number, cur: Pt | null, keepCursor: boolean) {
+    this.exit(this.active, t, cur)
     this.active = 'none'
     this.stab.reset()
-    this.target.setCursor(null)
-    this.onGesture?.('No hand')
+    this.prevPan = null
+    this.uiPinch = null
+    if (!keepCursor) {
+      this.target.setCursor(null)
+      this.cursorShown = false
+    }
   }
 
   private toScreen(l: Landmark): Pt {
     const { w, h } = this.target.size
-    const nx = (l.x - ACTIVE.x0) / (ACTIVE.x1 - ACTIVE.x0)
-    const ny = (l.y - ACTIVE.y0) / (ACTIVE.y1 - ACTIVE.y0)
-    // the camera is mirrored so that moving your hand right moves the cursor right
-    return { x: Math.min(w, Math.max(0, (1 - nx) * w)), y: Math.min(h, Math.max(0, ny * h)) }
+    const b = this.config.bounds
+    const s = this.config.sensitivity
+    const cx = (b.x0 + b.x1) / 2
+    const cy = (b.y0 + b.y1) / 2
+    const x0 = cx + (b.x0 - cx) / s
+    const x1 = cx + (b.x1 - cx) / s
+    const y0 = cy + (b.y0 - cy) / s
+    const y1 = cy + (b.y1 - cy) / s
+    let nx = (l.x - x0) / Math.max(0.01, x1 - x0)
+    const ny = (l.y - y0) / Math.max(0.01, y1 - y0)
+    if (this.config.mirrored) nx = 1 - nx
+    return { x: Math.min(w, Math.max(0, nx * w)), y: Math.min(h, Math.max(0, ny * h)) }
   }
 
   private writes(g: RawGesture) {
     return g === 'pinch' || (g === 'palm' && this.palmWriting)
   }
 
+  private findUi(p: Pt): HTMLElement | null {
+    if (typeof document === 'undefined') return null
+    const el = document.elementFromPoint(p.x, p.y)
+    if (!el || el.tagName === 'CANVAS') return null
+    const hit = el.closest('button, input, select, textarea, a, label, [role="button"], .surface')
+    return hit instanceof HTMLElement ? hit : null
+  }
+
+  private detectThumb(f: HandFrame, t: number, cur: Pt) {
+    if (!this.config.doubleThumb || this.stab.stable === 'pinch') return
+    const d = (a: number, b: number) =>
+      Math.hypot((f.lm[a].x - f.lm[b].x) * f.vw, (f.lm[a].y - f.lm[b].y) * f.vh)
+    const size = Math.max(d(0, MIDDLE_MCP), 1e-6)
+    const near = d(THUMB_TIP, INDEX_MCP) / size < this.config.doubleThumbThreshold
+    if (near && !this.thumbNear) {
+      if (this.lastThumbTap && t - this.lastThumbTap < 720) {
+        this.lastThumbTap = 0
+        this.target.selectAt(cur, true)
+        this.onGesture?.('Select (thumb)')
+      } else this.lastThumbTap = t
+    }
+    this.thumbNear = near
+  }
+
   private enter(g: RawGesture, t: number, cur: Pt) {
+    if (this.uiPinch) return
     if (g === 'pinch') this.session = { committed: false, t0: t, pending: [cur] }
     else if (g === 'palm' && this.palmWriting) {
       this.target.pointerDown(cur)
@@ -233,6 +366,10 @@ export class GestureController {
   }
 
   private frame(g: RawGesture, t: number, cur: Pt, f: HandFrame, dt: number) {
+    if (this.uiPinch) {
+      this.target.setCursor(cur, 'ui')
+      return
+    }
     switch (g) {
       case 'pinch':
       case 'palm': {
@@ -263,11 +400,8 @@ export class GestureController {
         this.target.setCursor(mid, 'pan')
         return
       }
-      case 'point':
+      default:
         this.target.setCursor(cur, 'hover')
-        return
-      case 'none':
-        this.target.setCursor(null)
     }
   }
 }

@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Engine } from './engine/Engine'
 import type { EngineState, TextEditRequest, Tool } from './engine/types'
+import { BoardManager } from './storage/boardManager'
 import { bus } from './tracking/bus'
+import { loadTrackingConfig, type TrackingConfig } from './tracking/config'
 import { GestureController } from './tracking/gestures'
 import { HandTracker } from './tracking/HandTracker'
+import { metrics } from './tracking/metrics'
 import { Icon } from './ui/Icons'
 import { ConvertDialog, HelpPopover, TextEditor } from './ui/Overlays'
+import { BoardsDialog, CalibrationDialog, DiagnosticsPanel, SettingsDialog, SpatialCard } from './ui/Panels'
 import { Toolbar } from './ui/Toolbar'
 import { WebcamPreview } from './ui/WebcamPreview'
 
 const KEY_TOOLS: Record<string, Tool> = {
-  v: 'select', p: 'pen', n: 'pencil', m: 'marker', h: 'highlighter', e: 'eraser',
-  l: 'line', a: 'arrow', r: 'rect', o: 'circle', t: 'text',
+  v: 'select', s: 'lasso', p: 'pen', n: 'pencil', m: 'marker', b: 'brush', c: 'calligraphy',
+  g: 'neon', h: 'highlighter', j: 'laser', e: 'eraser', l: 'line', a: 'arrow', r: 'rect',
+  d: 'roundRect', o: 'ellipse', y: 'triangle', q: 'polygon', k: 'connector', t: 'text', u: 'sticky',
 }
 
 export default function App() {
@@ -24,10 +29,16 @@ export default function App() {
 
   const [engine, setEngine] = useState<Engine | null>(null)
   const [tracking, setTracking] = useState<{ tracker: HandTracker; controller: GestureController } | null>(null)
+  const [manager, setManager] = useState<BoardManager | null>(null)
+  const [config, setConfig] = useState<TrackingConfig>(() => loadTrackingConfig())
   const [es, setEs] = useState<EngineState | null>(null)
   const [textReq, setTextReq] = useState<TextEditRequest | null>(null)
   const [convert, setConvert] = useState(false)
   const [help, setHelp] = useState(false)
+  const [settings, setSettings] = useState(false)
+  const [calibrate, setCalibrate] = useState(false)
+  const [boards, setBoards] = useState(false)
+  const [preview, setPreview] = useState(true)
   const [toast, setToast] = useState<string | null>(null)
 
   const say = useCallback((msg: string) => {
@@ -43,11 +54,11 @@ export default function App() {
     eng.onChange = setEs
     eng.onTextEdit = setTextReq
     eng.onNotify = say
+    eng.onFrame = () => metrics.markRender()
     eng.onInteractionStart = () => {
       const a = document.activeElement
       if (a instanceof HTMLTextAreaElement && a.classList.contains('text-editor')) a.blur()
     }
-    // floating selection bar follows the selection without any React re-render
     eng.onFrameUI = () => {
       const el = pillRef.current
       if (!el) return
@@ -65,12 +76,16 @@ export default function App() {
       el.dataset.show = 'true'
     }
 
-    const controller = new GestureController(eng)
-    controller.onGesture = (l) => bus.gesture?.(l)
+    const controller = new GestureController(eng, config)
+    controller.onGesture = (l) => {
+      bus.gesture?.(l)
+      metrics.setGesture(l)
+    }
+    controller.onState = (s, score) => bus.state?.(s, score)
     const tracker = new HandTracker({
       onFrame: (f, t) => {
         controller.update(f, t)
-        bus.frame?.(f)
+        bus.emitFrame(f)
       },
       onStatus: (s, d) => {
         bus.status?.(s, d)
@@ -78,9 +93,15 @@ export default function App() {
       },
       onStats: (fps, ms, delegate) => bus.stats?.(fps, ms, delegate),
     })
+    tracker.setConfig(config)
 
-    // handy for poking at the board from the devtools console
     ;(window as unknown as { __airboard?: Engine }).__airboard = eng
+    // Devtools handle for testing the gesture pipeline without a camera.
+    ;(window as unknown as { __airboardTracking?: unknown }).__airboardTracking = { controller, tracker }
+
+    const bm = new BoardManager(eng)
+    bm.bindPageLifecycle()
+    void bm.init().then(() => setManager(bm))
 
     setEngine(eng)
     setTracking({ tracker, controller })
@@ -89,17 +110,26 @@ export default function App() {
       tracker.stop()
       eng.destroy()
     }
+    // config is applied through the effect below; read once at construction.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [say])
 
   useEffect(() => {
-    engine?.onFrameUI?.()
-  }, [engine, es?.selectionCount, es?.selectionHasStrokes])
+    if (!tracking) return
+    tracking.controller.setConfig(config)
+    tracking.tracker.setConfig(config)
+  }, [config, tracking])
 
-  /* keyboard, paste, drop */
+  useEffect(() => {
+    engine?.onFrameUI?.()
+  }, [engine, es?.selectionCount, es?.selectionHasStrokes, es?.selectionHasImage])
+
+  /* keyboard, clipboard, paste, drop */
   useEffect(() => {
     if (!engine) return
     const typing = (t: EventTarget | null) =>
-      t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || (t instanceof HTMLInputElement && t.type === 'text'))
+      t instanceof HTMLElement &&
+      (t.tagName === 'TEXTAREA' || t instanceof HTMLInputElement && ['text', 'color', 'range', 'number'].includes(t.type))
 
     const down = (e: KeyboardEvent) => {
       if (typing(e.target)) return
@@ -120,6 +150,18 @@ export default function App() {
       } else if (mod && k === 'a') {
         e.preventDefault()
         engine.selectAll()
+      } else if (mod && k === 'c') {
+        e.preventDefault()
+        engine.copySelection()
+      } else if (mod && k === 'v') {
+        e.preventDefault()
+        engine.paste()
+      } else if (mod && k === 'd') {
+        e.preventDefault()
+        engine.duplicateSelection()
+      } else if (mod && k === 's') {
+        e.preventDefault()
+        void manager?.saveNow()
       } else if (mod) return
       else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
@@ -128,7 +170,11 @@ export default function App() {
         engine.clearSelection()
         setConvert(false)
         setHelp(false)
-      } else if (e.key === '+' || e.key === '=') engine.zoomBy(1.2)
+        setSettings(false)
+        setCalibrate(false)
+        setBoards(false)
+      } else if (e.key === '?' || (e.shiftKey && k === '/')) setHelp(true)
+      else if (e.key === '+' || e.key === '=') engine.zoomBy(1.2)
       else if (e.key === '-') engine.zoomBy(1 / 1.2)
       else if (e.key === '0') engine.resetView()
       else if (k === 'i') fileRef.current?.click()
@@ -169,7 +215,7 @@ export default function App() {
       window.removeEventListener('drop', drop)
       window.removeEventListener('blur', blur)
     }
-  }, [engine])
+  }, [engine, manager])
 
   const exportPng = async () => {
     if (!engine || !es) return
@@ -184,8 +230,10 @@ export default function App() {
     say('Exported as PNG')
   }
 
+  const updateConfig = (c: TrackingConfig) => setConfig(c)
+
   return (
-    <div className="app">
+    <div className="app" data-preview={preview}>
       <div className="stage" ref={hostRef} data-tool={es?.tool}>
         <canvas ref={mainRef} className="layer" />
         <canvas ref={liveRef} className="layer live" />
@@ -194,13 +242,22 @@ export default function App() {
       {engine && es && tracking && (
         <>
           <div className="top-left surface bar">
-            <span className="brand" title="AirBoard">
+            <button className="brand" title="Boards" onClick={() => setBoards(true)}>
               <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden>
                 <rect width="32" height="32" rx="8" fill="#007aff" />
                 <path d="M9 21c3-8 5-10 7-6s4 2 7-5" stroke="#fff" strokeWidth="2.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <b>AirBoard</b>
-            </span>
+            </button>
+            <span className="sep" />
+            <input
+              className="board-name-input"
+              value={es.boardName}
+              aria-label="Board name"
+              onChange={(e) => engine.setBoardName(e.target.value)}
+              onBlur={() => void manager?.saveNow()}
+            />
+            <span className="save-dot" data-status={es.saveStatus} title={`${es.saveStatus}`} />
             <span className="sep" />
             <button className="icon-btn small" aria-label="Previous page" disabled={es.page === 0} onClick={() => engine.goPage(es.page - 1)}>
               <Icon name="left" size={18} />
@@ -208,16 +265,14 @@ export default function App() {
             <span className="page-count" aria-live="polite">
               {es.page + 1} / {es.pageCount}
             </span>
-            <button
-              className="icon-btn small"
-              aria-label="Next page"
-              disabled={es.page === es.pageCount - 1}
-              onClick={() => engine.goPage(es.page + 1)}
-            >
+            <button className="icon-btn small" aria-label="Next page" disabled={es.page === es.pageCount - 1} onClick={() => engine.goPage(es.page + 1)}>
               <Icon name="right" size={18} />
             </button>
-            <button className="icon-btn small" aria-label="New page" title="New page" onClick={() => engine.addPage()}>
+            <button className="icon-btn small" title="New page" aria-label="New page" onClick={() => engine.addPage()}>
               <Icon name="plus" size={18} />
+            </button>
+            <button className="icon-btn small" title="Duplicate page" aria-label="Duplicate page" onClick={() => engine.duplicatePage()}>
+              <Icon name="duplicate" size={16} />
             </button>
             {es.pageCount > 1 && (
               <button className="icon-btn small" aria-label="Delete page" title="Delete this page" onClick={() => engine.deletePage()}>
@@ -234,15 +289,26 @@ export default function App() {
               <Icon name="redo" />
             </button>
             <span className="sep" />
-            <button className="icon-btn" aria-label="Export PNG" title="Export page as PNG" onClick={exportPng}>
+            <button className="icon-btn" aria-label="Export PNG" title="Export page as PNG" onClick={() => void exportPng()}>
               <Icon name="download" />
             </button>
             <button className="icon-btn" aria-label="Clear canvas" title="Clear canvas (undoable)" onClick={() => engine.clear()}>
               <Icon name="trash" />
             </button>
             <span className="sep" />
+            {!preview && (
+              <button className="icon-btn" aria-label="Show camera" title="Show camera" onClick={() => setPreview(true)}>
+                <Icon name="eye" />
+              </button>
+            )}
+            <button className="icon-btn" aria-label="Performance" title="Performance panel" data-active={es.diagnostics} onClick={() => engine.setDiagnostics(!es.diagnostics)}>
+              <Icon name="gauge" />
+            </button>
             <button className="icon-btn" aria-label="Gesture guide" title="Gesture guide" onClick={() => setHelp(true)}>
               <Icon name="help" />
+            </button>
+            <button className="icon-btn" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}>
+              <Icon name="settings" />
             </button>
           </div>
 
@@ -263,9 +329,11 @@ export default function App() {
             onTool={(t) => engine.setTool(t)}
             onStyle={(p) => engine.setStyle(p)}
             onImage={() => fileRef.current?.click()}
+            onEraserMode={(m) => engine.setEraserMode(m)}
           />
 
-          <WebcamPreview tracker={tracking.tracker} controller={tracking.controller} />
+          {preview && <WebcamPreview tracker={tracking.tracker} controller={tracking.controller} config={config} onCalibrate={() => setCalibrate(true)} onHide={() => setPreview(false)} />}
+          <SpatialCard engine={engine} />
 
           {es.selectionCount > 0 && (
             <div className="selbar surface" ref={pillRef} data-show="false">
@@ -273,6 +341,42 @@ export default function App() {
                 <button className="pill-btn flat" title="Experimental handwriting recognition" onClick={() => setConvert(true)}>
                   <Icon name="convert" size={17} /> Convert to text
                 </button>
+              )}
+              {es.selectionHasText && (
+                <button className="icon-btn small" title="Restore original handwriting" aria-label="Restore handwriting" onClick={() => engine.restoreHandwriting()}>
+                  <Icon name="restore" size={17} />
+                </button>
+              )}
+              <button className="icon-btn small" title="Duplicate (⌘D)" aria-label="Duplicate selection" onClick={() => engine.duplicateSelection()}>
+                <Icon name="duplicate" size={17} />
+              </button>
+              <button className="icon-btn small" title="Group" aria-label="Group" onClick={() => engine.groupSelection()}>
+                <Icon name="group" size={17} />
+              </button>
+              <button className="icon-btn small" title="Ungroup" aria-label="Ungroup" onClick={() => engine.ungroupSelection()}>
+                <Icon name="ungroup" size={17} />
+              </button>
+              <button className="icon-btn small" title="Bring forward" aria-label="Bring forward" onClick={() => engine.bringForward()}>
+                <Icon name="layers" size={17} />
+              </button>
+              <button className="icon-btn small" title="Send backward" aria-label="Send backward" onClick={() => engine.sendBackward()}>
+                <Icon name="layers" size={17} />
+              </button>
+              <button className="icon-btn small" title={es.selectionLocked ? 'Unlock' : 'Lock'} aria-label="Lock or unlock" onClick={() => engine.toggleLock()}>
+                <Icon name={es.selectionLocked ? 'lock' : 'unlock'} size={17} />
+              </button>
+              {es.selectionHasImage && (
+                <>
+                  <button className="icon-btn small" title="Crop image" aria-label="Crop image" onClick={() => engine.startCrop()}>
+                    <Icon name="crop" size={17} />
+                  </button>
+                  <button className="icon-btn small" title="Flip image" aria-label="Flip image" onClick={() => engine.flipImage('x')}>
+                    <Icon name="flip" size={17} />
+                  </button>
+                  <button className="icon-btn small" title="Spatial image mode" aria-label="Spatial image mode" onClick={() => engine.toggleSpatial()}>
+                    <Icon name="spatial" size={17} />
+                  </button>
+                </>
               )}
               <button className="icon-btn small" aria-label="Delete selection" title="Delete" onClick={() => engine.deleteSelection()}>
                 <Icon name="trash" size={17} />
@@ -283,14 +387,24 @@ export default function App() {
           {textReq && <TextEditor key={`${textReq.id}-${textReq.x}-${textReq.y}`} engine={engine} req={textReq} onClose={() => setTextReq(null)} />}
           {convert && <ConvertDialog engine={engine} onClose={() => setConvert(false)} />}
           {help && <HelpPopover onClose={() => setHelp(false)} />}
+          {settings && (
+            <SettingsDialog
+              engine={engine}
+              config={config}
+              onConfig={updateConfig}
+              onClose={() => setSettings(false)}
+              onCalibrate={() => { setSettings(false); setCalibrate(true) }}
+              onBoards={() => { setSettings(false); setBoards(true) }}
+              onHelp={() => { setSettings(false); setHelp(true) }}
+            />
+          )}
+          {calibrate && <CalibrationDialog config={config} onConfig={updateConfig} onClose={() => setCalibrate(false)} />}
+          {boards && manager && <BoardsDialog manager={manager} currentId={engine.boardIdValue} onClose={() => setBoards(false)} />}
+          {es.diagnostics && <DiagnosticsPanel onClose={() => engine.setDiagnostics(false)} />}
         </>
       )}
 
-      {toast && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
+      {toast && <div className="toast" role="status">{toast}</div>}
 
       <input
         ref={fileRef}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { bus } from '../tracking/bus'
+import type { TrackingConfig } from '../tracking/config'
 import type { GestureController, HandFrame } from '../tracking/gestures'
 import type { HandTracker, TrackerStatus } from '../tracking/HandTracker'
 import { Icon } from './Icons'
@@ -24,20 +25,33 @@ const LABEL: Record<TrackerStatus, string> = {
 interface Props {
   tracker: HandTracker
   controller: GestureController
+  config: TrackingConfig
+  onCalibrate: () => void
+  onHide: () => void
 }
 
-export function WebcamPreview({ tracker, controller }: Props) {
+export function WebcamPreview({ tracker, controller, config, onCalibrate, onHide }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
   const statsRef = useRef<HTMLSpanElement>(null)
   const gestureRef = useRef<HTMLSpanElement>(null)
+  const stateRef = useRef<HTMLSpanElement>(null)
   const [status, setStatus] = useState<TrackerStatus>('off')
   const [detail, setDetail] = useState('')
-  const [palm, setPalm] = useState(true)
   const [mini, setMini] = useState(false)
+  const showLandmarks = useRef(config.showLandmarks)
+  showLandmarks.current = config.showLandmarks
 
-  // high-frequency data goes straight to the DOM, never through React state
+  // The preview can be hidden while tracking continues; reattach the live stream on remount.
+  useEffect(() => {
+    const v = videoRef.current
+    if (v && tracker.currentStream) {
+      v.srcObject = tracker.currentStream
+      void v.play().catch(() => undefined)
+    }
+  }, [tracker])
+
   useEffect(() => {
     const cv = overlayRef.current!
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -48,7 +62,7 @@ export function WebcamPreview({ tracker, controller }: Props) {
 
     bus.frame = (f: HandFrame | null) => {
       ctx.clearRect(0, 0, W, H)
-      if (!f || mini) return
+      if (!f || mini || !showLandmarks.current) return
       const p = f.lm
       ctx.lineWidth = 2
       ctx.lineCap = 'round'
@@ -72,6 +86,9 @@ export function WebcamPreview({ tracker, controller }: Props) {
     bus.gesture = (label) => {
       if (gestureRef.current) gestureRef.current.textContent = label
     }
+    bus.state = (state, score) => {
+      if (stateRef.current) stateRef.current.textContent = `${state} · ${score.toFixed(2)}`
+    }
     bus.status = (s, d) => {
       setStatus(s)
       setDetail(d ?? '')
@@ -82,11 +99,10 @@ export function WebcamPreview({ tracker, controller }: Props) {
       }
     }
     return () => {
-      bus.frame = bus.stats = bus.gesture = bus.status = null
+      bus.frame = bus.stats = bus.gesture = bus.status = bus.state = null
     }
   }, [mini])
 
-  // draggable anywhere except on buttons
   useEffect(() => {
     const el = rootRef.current!
     let drag: { dx: number; dy: number } | null = null
@@ -128,10 +144,6 @@ export function WebcamPreview({ tracker, controller }: Props) {
       controller.releaseAll()
     } else void tracker.start(videoRef.current!)
   }
-  const togglePalm = () => {
-    controller.palmWriting = !palm
-    setPalm(!palm)
-  }
 
   return (
     <div className="cam surface" ref={rootRef} data-mini={mini}>
@@ -149,14 +161,11 @@ export function WebcamPreview({ tracker, controller }: Props) {
           </div>
         )}
         <div className="cam-actions">
-          <button
-            className="mini-btn"
-            data-active={palm}
-            title={palm ? 'Palm writing: on' : 'Palm writing: off'}
-            aria-label="Toggle palm writing"
-            onClick={togglePalm}
-          >
-            <Icon name="hand" size={15} />
+          <button className="mini-btn" title="Calibrate" aria-label="Calibrate gestures" onClick={onCalibrate}>
+            <Icon name="settings" size={15} />
+          </button>
+          <button className="mini-btn" title="Hide preview (tracking continues)" aria-label="Hide preview" onClick={onHide}>
+            <Icon name="eye" size={15} />
           </button>
           <button className="mini-btn" title="Minimise preview" aria-label="Minimise preview" onClick={() => setMini(true)}>
             <Icon name="minimize" size={15} />
@@ -170,8 +179,9 @@ export function WebcamPreview({ tracker, controller }: Props) {
           <span className="cam-gesture" ref={gestureRef} />
         </div>
         <div className="cam-row muted">
-          <span ref={statsRef}>— FPS</span>
+          <span className="cam-state" ref={stateRef} />
           <span className="spacer" />
+          <span ref={statsRef}>— FPS</span>
           {mini && (
             <button className="mini-btn" aria-label="Expand preview" title="Expand preview" onClick={() => setMini(false)}>
               <Icon name="minimize" size={15} />

@@ -54,10 +54,8 @@ export function textMetrics(text: string, size: number) {
   return { w, h: lines.length * size * LINE_HEIGHT, lines }
 }
 
-export function bboxOf(o: Obj): Rect {
-  const cached = bboxCache.get(o)
-  if (cached) return cached
-  let r: Rect
+/** Bounding box before rotation. */
+export function rawBBox(o: Obj): Rect {
   switch (o.type) {
     case 'stroke': {
       let x1 = Infinity
@@ -72,27 +70,68 @@ export function bboxOf(o: Obj): Rect {
         if (y < y1) y1 = y
         if (y > y2) y2 = y
       }
+      if (!Number.isFinite(x1)) return { x: 0, y: 0, w: 0, h: 0 }
       const pad = strokeWidthOf(o) / 2 + 1
-      r = { x: x1 - pad, y: y1 - pad, w: x2 - x1 + pad * 2, h: y2 - y1 + pad * 2 }
-      break
+      return { x: x1 - pad, y: y1 - pad, w: x2 - x1 + pad * 2, h: y2 - y1 + pad * 2 }
     }
     case 'text': {
       const m = textMetrics(o.text, o.size)
-      r = { x: o.x, y: o.y, w: m.w, h: m.h }
-      break
+      return { x: o.x, y: o.y, w: m.w, h: m.h }
     }
+    case 'sticky':
+      return { x: o.x, y: o.y, w: o.w, h: o.h }
     case 'image':
-      r = { x: o.x, y: o.y, w: o.w, h: o.h }
-      break
+      return { x: o.x, y: o.y, w: o.w, h: o.h }
     default: {
-      const pad = o.width / 2 + (o.type === 'arrow' ? o.width * 2.5 : 1)
+      const pad = o.width / 2 + (o.type === 'arrow' || o.type === 'connector' ? o.width * 2.5 : 1)
       const x = Math.min(o.x1, o.x2)
       const y = Math.min(o.y1, o.y2)
-      r = { x: x - pad, y: y - pad, w: Math.abs(o.x2 - o.x1) + pad * 2, h: Math.abs(o.y2 - o.y1) + pad * 2 }
+      return { x: x - pad, y: y - pad, w: Math.abs(o.x2 - o.x1) + pad * 2, h: Math.abs(o.y2 - o.y1) + pad * 2 }
     }
   }
-  bboxCache.set(o, r)
-  return r
+}
+
+export function objectCenter(o: Obj): Pt {
+  const r = rawBBox(o)
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 }
+}
+
+/** Rotate a world point into the object's unrotated local space. */
+export function toLocal(o: Obj, p: Pt): Pt {
+  const c = objectCenter(o)
+  const s = Math.sin(-o.rot || 0)
+  const co = Math.cos(-o.rot || 0)
+  const dx = p.x - c.x
+  const dy = p.y - c.y
+  return { x: c.x + dx * co - dy * s, y: c.y + dx * s + dy * co }
+}
+
+export function toWorld(o: Obj, p: Pt): Pt {
+  const c = objectCenter(o)
+  const s = Math.sin(o.rot || 0)
+  const co = Math.cos(o.rot || 0)
+  const dx = p.x - c.x
+  const dy = p.y - c.y
+  return { x: c.x + dx * co - dy * s, y: c.y + dx * s + dy * co }
+}
+
+/** Axis-aligned bounding box of the rotated object. */
+export function bboxOf(o: Obj): Rect {
+  const cached = bboxCache.get(o)
+  if (cached) return cached
+  const r = rawBBox(o)
+  if (!o.rot) {
+    bboxCache.set(o, r)
+    return r
+  }
+  const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 }
+  const co = Math.abs(Math.cos(o.rot))
+  const si = Math.abs(Math.sin(o.rot))
+  const w = r.w * co + r.h * si
+  const h = r.w * si + r.h * co
+  const out = { x: c.x - w / 2, y: c.y - h / 2, w, h }
+  bboxCache.set(o, out)
+  return out
 }
 
 /** Effective stroke width taking the tool's character into account. */
@@ -100,8 +139,9 @@ export function strokeWidthOf(o: StrokeObj) {
   return o.width
 }
 
-export function hitTest(o: Obj, p: Pt, tol: number): boolean {
-  const bb = bboxOf(o)
+export function hitTest(o: Obj, worldP: Pt, tol: number): boolean {
+  const p = toLocal(o, worldP)
+  const bb = rawBBox(o)
   if (!rectContains(bb, p, tol)) return false
   switch (o.type) {
     case 'stroke': {
@@ -114,31 +154,37 @@ export function hitTest(o: Obj, p: Pt, tol: number): boolean {
       return false
     }
     case 'text':
+    case 'sticky':
     case 'image':
       return true
     case 'line':
     case 'arrow':
+    case 'connector':
       return distToSegment(p, { x: o.x1, y: o.y1 }, { x: o.x2, y: o.y2 }) <= o.width / 2 + tol
-    case 'rect': {
+    case 'rect':
+    case 'roundRect': {
       const x1 = Math.min(o.x1, o.x2)
       const x2 = Math.max(o.x1, o.x2)
       const y1 = Math.min(o.y1, o.y2)
-      const y2 = Math.max(o.y1, o.y2)
+      const y2 = Math.max(o.y2, o.y1)
       const r = o.width / 2 + tol
       return (
         distToSegment(p, { x: x1, y: y1 }, { x: x2, y: y1 }) <= r ||
         distToSegment(p, { x: x2, y: y1 }, { x: x2, y: y2 }) <= r ||
         distToSegment(p, { x: x2, y: y2 }, { x: x1, y: y2 }) <= r ||
-        distToSegment(p, { x: x1, y: y2 }, { x: x1, y: y1 }) <= r
+        distToSegment(p, { x: x1, y: y2 }, { x: x1, y: y1 }) <= r ||
+        (o.fill != null && rectContains({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 }, p))
       )
     }
-    case 'circle': {
+    case 'ellipse':
+    case 'triangle':
+    case 'polygon': {
       const cx = (o.x1 + o.x2) / 2
       const cy = (o.y1 + o.y2) / 2
-      const rx = Math.max(Math.abs(o.x2 - o.x1) / 2, 0.5)
-      const ry = Math.max(Math.abs(o.y2 - o.y1) / 2, 0.5)
-      const n = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry)
-      return Math.abs(n - 1) * Math.min(rx, ry) <= o.width / 2 + tol
+      const rx = Math.abs(o.x2 - o.x1) / 2
+      const ry = Math.abs(o.y2 - o.y1) / 2
+      const n = Math.hypot((p.x - cx) / Math.max(rx, 0.5), (p.y - cy) / Math.max(ry, 0.5))
+      return n <= 1 + tol / Math.max(1, Math.min(rx, ry)) || (o.fill != null && n <= 1)
     }
   }
 }
@@ -153,13 +199,14 @@ export function touchesEraser(o: Obj, a: Pt, b: Pt, r: number): boolean {
     h: Math.abs(a.y - b.y) + r * 2,
   }
   if (!rectsIntersect(bb, er)) return false
-  if (o.type === 'text' || o.type === 'image') return true
-  // sample along the eraser segment; cheap and accurate enough for shape outlines
-  const len = Math.hypot(b.x - a.x, b.y - a.y)
+  if (o.type === 'text' || o.type === 'sticky' || o.type === 'image') return true
+  const la = toLocal(o, a)
+  const lb = toLocal(o, b)
+  const len = Math.hypot(lb.x - la.x, lb.y - la.y)
   const steps = Math.max(1, Math.ceil(len / Math.max(r * 0.5, 1)))
   for (let i = 0; i <= steps; i++) {
     const t = i / steps
-    if (hitTest(o, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, r)) return true
+    if (hitTest(o, { x: la.x + (lb.x - la.x) * t, y: la.y + (lb.y - la.y) * t }, r)) return true
   }
   return false
 }
@@ -179,11 +226,13 @@ export function eraseFromStroke(s: StrokeObj, a: Pt, b: Pt, r: number, newId: ()
   if (!rectsIntersect(bb, er)) return null
 
   const pts = s.pts
+  const la = toLocal(s, a)
+  const lb = toLocal(s, b)
   const step = Math.min(4, Math.max(0.5, r * 0.5))
   const pieces: number[][] = []
   let cur: number[] = []
   let touched = false
-  const near = (x: number, y: number) => distToSegment({ x, y }, a, b) <= r + s.width / 2
+  const near = (x: number, y: number) => distToSegment({ x, y }, la, lb) <= r + s.width / 2
 
   const push = (x: number, y: number) => {
     if (near(x, y)) {
@@ -211,8 +260,8 @@ export function eraseFromStroke(s: StrokeObj, a: Pt, b: Pt, r: number, newId: ()
   return pieces.map((p) => ({ ...s, id: newId(), pts: p }))
 }
 
-export function translateObj(o: Obj, dx: number, dy: number, newId?: () => string): Obj {
-  const id = newId ? newId() : o.id
+export function translateObj(o: Obj, dx: number, dy: number, newId?: string | (() => string)): Obj {
+  const id = typeof newId === 'function' ? newId() : newId ?? o.id
   switch (o.type) {
     case 'stroke': {
       const pts = new Array<number>(o.pts.length)
@@ -223,9 +272,44 @@ export function translateObj(o: Obj, dx: number, dy: number, newId?: () => strin
       return { ...o, id, pts }
     }
     case 'text':
+    case 'sticky':
     case 'image':
       return { ...o, id, x: o.x + dx, y: o.y + dy }
     default:
       return { ...o, id, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy }
   }
+}
+
+/** Scale an object about its own centre. */
+export function scaleObj(o: Obj, fx: number, fy: number): Obj {
+  const c = objectCenter(o)
+  const sx = (x: number) => c.x + (x - c.x) * fx
+  const sy = (y: number) => c.y + (y - c.y) * fy
+  switch (o.type) {
+    case 'stroke': {
+      const pts = new Array<number>(o.pts.length)
+      for (let i = 0; i < o.pts.length; i += 2) {
+        pts[i] = sx(o.pts[i])
+        pts[i + 1] = sy(o.pts[i + 1])
+      }
+      return { ...o, pts, width: Math.max(0.5, o.width * (Math.abs(fx) + Math.abs(fy)) / 2) }
+    }
+    case 'text':
+      return { ...o, x: sx(o.x), y: sy(o.y), size: Math.max(6, o.size * fy) }
+    case 'sticky':
+    case 'image':
+      return { ...o, x: sx(o.x), y: sy(o.y), w: Math.max(8, o.w * fx), h: Math.max(8, o.h * fy) }
+    default:
+      return { ...o, x1: sx(o.x1), y1: sy(o.y1), x2: sx(o.x2), y2: sy(o.y2), width: Math.max(0.5, o.width * (Math.abs(fx) + Math.abs(fy)) / 2) }
+  }
+}
+
+export function rotateObj(o: Obj, delta: number): Obj {
+  return { ...o, rot: (o.rot || 0) + delta }
+}
+
+export function cloneObj(o: Obj, id: string, dx = 24, dy = 24): Obj {
+  const moved = translateObj(o, dx, dy, id)
+  if (moved.type === 'text' && o.type === 'text' && o.origin) moved.origin = o.origin
+  return moved
 }

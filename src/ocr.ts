@@ -3,18 +3,20 @@ import type { StrokeObj } from './engine/types'
 /**
  * EXPERIMENTAL handwriting → text.
  *
- * 1. If the browser ships the (still experimental) Handwriting Recognition API we use it –
- *    it works on the actual stroke data and is by far the most accurate.
- * 2. Otherwise we lazily load Tesseract.js from a CDN and OCR a bitmap of the strokes.
- *    Tesseract is a *printed text* OCR engine: expect it to work for neat block capitals
- *    and to struggle with cursive. Nothing is pretended – the UI labels the engine used and
- *    always lets the person correct the text before it replaces the ink.
- * 3. If neither is available (offline, blocked CDN) we throw and the UI falls back to manual entry.
+ * 1. The browser Handwriting Recognition API (where available) consumes real stroke data.
+ * 2. Otherwise Tesseract.js is loaded on demand from a CDN and reads a bitmap.
+ *    Tesseract is a printed-text engine: neat block capitals work, cursive usually does not.
+ * 3. No engine available → the dialog offers manual entry. Nothing is silently replaced.
+ *
+ * The adapter boundary is intentional: a better handwriting model can replace either
+ * backend without touching the UI or the engine.
  */
 
 export interface Recognition {
   text: string
   engine: 'Browser handwriting API' | 'Tesseract OCR (experimental)'
+  lines: string[]
+  words: string[]
 }
 
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js'
@@ -22,7 +24,14 @@ const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesserac
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any
 
-async function recognizeNative(strokes: StrokeObj[]): Promise<string | null> {
+function splitWords(text: string) {
+  return text
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+}
+
+async function nativeFor(strokes: StrokeObj[]): Promise<string | null> {
   const nav = navigator as Any
   if (!('createHandwritingRecognizer' in nav) || !('HandwritingStroke' in window)) return null
   try {
@@ -46,13 +55,26 @@ async function recognizeNative(strokes: StrokeObj[]): Promise<string | null> {
   }
 }
 
-async function recognizeTesseract(bitmap: HTMLCanvasElement): Promise<string> {
-  const mod: Any = await import(/* @vite-ignore */ TESSERACT_URL)
-  const T = mod.default ?? mod
-  const job = T.recognize(bitmap, 'eng')
-  const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30000))
-  const { data } = await Promise.race([job, timeout])
-  return String(data?.text ?? '')
+async function recognizeNative(strokes: StrokeObj[], lines: StrokeObj[][]): Promise<string | null> {
+  const whole = await nativeFor(strokes)
+  if (whole) return whole
+  if (lines.length < 2) return null
+  const parts: string[] = []
+  for (const line of lines) parts.push((await nativeFor(line)) ?? '')
+  return parts.some(Boolean) ? parts.join('\n') : null
+}
+
+let tesseractPromise: Promise<Any> | null = null
+function tesseract() {
+  tesseractPromise ??= import(/* @vite-ignore */ TESSERACT_URL).then((mod) => mod.default ?? mod).catch((e) => {
+    tesseractPromise = null
+    throw e
+  })
+  return tesseractPromise
+}
+
+function clean(text: string) {
+  return String(text ?? '')
     .replace(/[\r\f]+/g, '')
     .split('\n')
     .map((l) => l.trim())
@@ -60,10 +82,35 @@ async function recognizeTesseract(bitmap: HTMLCanvasElement): Promise<string> {
     .join('\n')
 }
 
-/** Throws if no recogniser could run at all. Returns empty text if it ran but read nothing. */
-export async function recognizeHandwriting(strokes: StrokeObj[], bitmap: () => HTMLCanvasElement): Promise<Recognition> {
-  const native = await recognizeNative(strokes)
-  if (native) return { text: native, engine: 'Browser handwriting API' }
-  const text = await recognizeTesseract(bitmap())
-  return { text, engine: 'Tesseract OCR (experimental)' }
+async function recognizeTesseract(bitmap: (target?: StrokeObj[]) => HTMLCanvasElement, lines: StrokeObj[][]): Promise<string> {
+  const T = await tesseract()
+  if (lines.length > 1) {
+    const parts: string[] = []
+    for (const line of lines) {
+      const job = T.recognize(bitmap(line), 'eng', { tessedit_pageseg_mode: '7' })
+      const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30000))
+      const { data } = await Promise.race([job, timeout])
+      parts.push(clean(String(data?.text ?? '')))
+    }
+    return parts.join('\n')
+  }
+  const job = T.recognize(bitmap(), 'eng', { tessedit_pageseg_mode: '6' })
+  const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30000))
+  const { data } = await Promise.race([job, timeout])
+  return clean(String(data?.text ?? ''))
+}
+
+/** Throws if no recogniser could run at all. */
+export async function recognizeHandwriting(
+  strokes: StrokeObj[],
+  bitmap: (target?: StrokeObj[]) => HTMLCanvasElement,
+  lines: StrokeObj[][] = [],
+): Promise<Recognition> {
+  const native = await recognizeNative(strokes, lines)
+  if (native) {
+    const text = clean(native)
+    return { text, engine: 'Browser handwriting API', lines: text.split('\n'), words: splitWords(text) }
+  }
+  const text = await recognizeTesseract(bitmap, lines)
+  return { text, engine: 'Tesseract OCR (experimental)', lines: text.split('\n'), words: splitWords(text) }
 }

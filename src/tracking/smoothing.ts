@@ -33,6 +33,12 @@ export class OneEuro {
     private dCutoff = 1.0,
   ) {}
 
+  reconfigure(minCutoff: number, beta: number) {
+    this.minCutoff = minCutoff
+    this.beta = beta
+    this.reset()
+  }
+
   filter(value: number, dt: number) {
     const rate = this.prev === null ? 0 : (value - this.prev) / dt
     this.prev = value
@@ -54,6 +60,11 @@ export class OneEuro2D {
   constructor(minCutoff?: number, beta?: number) {
     this.fx = new OneEuro(minCutoff, beta)
     this.fy = new OneEuro(minCutoff, beta)
+  }
+
+  reconfigure(minCutoff: number, beta: number) {
+    this.fx.reconfigure(minCutoff, beta)
+    this.fy.reconfigure(minCutoff, beta)
   }
   filter(x: number, y: number, dt: number) {
     return { x: this.fx.filter(x, dt), y: this.fy.filter(y, dt) }

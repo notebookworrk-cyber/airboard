@@ -18,7 +18,7 @@ export function TextEditor({ engine, req, onClose }: { engine: Engine; req: Text
     const el = ref.current
     if (!el) return
     const m = textMetrics(el.value || ' ', req.size)
-    el.style.width = `${Math.max(60, m.w * scale + fs)}px`
+    el.style.width = `${Math.max(req.sticky ? 180 : 60, m.w * scale + fs)}px`
     el.style.height = `${Math.max(1, el.value.split('\n').length) * fs * 1.28 + 4}px`
   }
 
@@ -41,7 +41,7 @@ export function TextEditor({ engine, req, onClose }: { engine: Engine; req: Text
   return (
     <textarea
       ref={ref}
-      className="text-editor"
+      className={`text-editor${req.sticky ? ' sticky' : ''}`}
       spellCheck={false}
       style={{ left: pos.x - 2, top: pos.y - 2, fontSize: fs, color: req.color, lineHeight: 1.28 }}
       onInput={fit}
@@ -65,6 +65,8 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
   const [phase, setPhase] = useState<Phase>('working')
   const [text, setText] = useState('')
   const [via, setVia] = useState('')
+  const [words, setWords] = useState<string[]>([])
+  const [editing, setEditing] = useState<number | null>(null)
   const [thumb, setThumb] = useState('')
   const taRef = useRef<HTMLTextAreaElement>(null)
 
@@ -72,11 +74,13 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
     const strokes = engine.getSelectedStrokes()
     if (!strokes.length) return onClose()
     setThumb(engine.rasterizeStrokes(strokes, 72).toDataURL())
+    const lines = engine.strokeLines(strokes)
     let live = true
-    recognizeHandwriting(strokes, () => engine.rasterizeStrokes(strokes, 120))
+    recognizeHandwriting(strokes, (target) => engine.rasterizeStrokes(target ?? strokes, 120), lines)
       .then((r) => {
         if (!live) return
         setText(r.text)
+        setWords(r.words)
         setVia(r.engine)
         setPhase('ready')
       })
@@ -94,6 +98,14 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
   const apply = () => {
     engine.replaceSelectionWithText(text)
     onClose()
+  }
+
+  const editWord = (i: number, value: string) => {
+    const next = [...words]
+    next[i] = value
+    setWords(next)
+    let k = -1
+    setText(text.replace(/\S+/g, () => next[++k] ?? ''))
   }
 
   return (
@@ -115,8 +127,8 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
         )}
         {phase === 'failed' && (
           <p className="sheet-note warn">
-            Handwriting recognition isn’t available here — it needs a browser with the Handwriting Recognition API, or an
-            internet connection to load the OCR engine. You can type the text yourself and still replace the ink.
+            No recognition engine is available here — it needs a browser with the Handwriting Recognition API, or an
+            internet connection to load the OCR engine. You can still type the text yourself.
           </p>
         )}
         {phase === 'ready' && (
@@ -124,6 +136,26 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
             {text ? 'Recognised with ' : 'Nothing could be read with '}
             <b>{via}</b>. {text ? 'Check it before replacing — handwriting recognition is imperfect.' : 'Type it below instead.'}
           </p>
+        )}
+        {words.length > 0 && (
+          <div className="word-chips">
+            {words.map((w, i) =>
+              editing === i ? (
+                <input
+                  key={i}
+                  autoFocus
+                  value={w}
+                  onChange={(e) => editWord(i, e.target.value)}
+                  onBlur={() => setEditing(null)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                />
+              ) : (
+                <button key={i} title="Edit word" onClick={() => setEditing(i)}>
+                  {w}
+                </button>
+              ),
+            )}
+          </div>
         )}
         <textarea
           ref={taRef}
@@ -139,10 +171,9 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) apply()
           }}
         />
+        <p className="hint">Line breaks are preserved. Confirming keeps the original ink — use “Restore handwriting” any time.</p>
         <footer>
-          <button className="pill-btn" onClick={onClose}>
-            Cancel
-          </button>
+          <button className="pill-btn" onClick={onClose}>Cancel</button>
           <button className="pill-btn primary" disabled={!text.trim()} onClick={apply}>
             Replace ink with text
           </button>
@@ -155,12 +186,13 @@ export function ConvertDialog({ engine, onClose }: { engine: Engine; onClose: ()
 /* ───────────────────────── gesture guide ───────────────────────── */
 
 const GESTURES: [string, string][] = [
-  ['Index finger', 'Move the cursor'],
-  ['Thumb + index pinch', 'Click and hold — draw with the current tool'],
-  ['Open palm', 'Alternative writing gesture (hold briefly)'],
-  ['Peace sign ✌︎', 'Pan the canvas'],
-  ['Double pinch', 'Select an object or a handwritten word'],
-  ['Pinch + drag on a selection', 'Move it'],
+  ['Index finger', 'Move the cursor — pointing alone never writes'],
+  ['Thumb + index pinch', 'Quick pinch = click, hold = draw/erase/drag with the current tool'],
+  ['Open palm', 'Alternative writing gesture (off by default — enable in Settings)'],
+  ['Peace sign ✌︎', 'Hold and move to pan the canvas'],
+  ['Double thumb tap', 'Select an object or handwritten word (experimental, calibratable)'],
+  ['Double pinch', 'Alternative selection shortcut'],
+  ['Pinch over a control', 'Click the control instead of drawing on the canvas'],
 ]
 
 export function HelpPopover({ onClose }: { onClose: () => void }) {
