@@ -15,6 +15,8 @@ import {
   unionRects,
 } from './geometry'
 import { drawObject, handlePoints, renderScene } from './render'
+import { CursorLayer, type CursorContext } from './CursorLayer'
+import { metrics, type PerfMode } from '../tracking/metrics'
 import {
   DEFAULT_STYLES,
   isShapeTool,
@@ -129,8 +131,8 @@ export class Engine {
   onInteractionStart?: () => void
   /** fired when the persisted document changes (debounced by the board manager) */
   onDocumentChange?: () => void
-  /** every animation frame – used by the real performance metrics */
-  onFrame?: (t: number) => void
+  /** every animation frame – drives the gesture staleness watchdog, not FPS counters */
+  onTick?: (t: number) => void
   /** fired when the spatial overlay selection changes */
   onSpatialChange?: () => void
 
@@ -158,11 +160,14 @@ export class Engine {
   private diagnostics = false
 
   private dirtyMain = true
+  private dirtyRects: Rect[] = []
   private dirtyLive = true
   private dirtyUI = true
   private raf = 0
   private lastEmittedZoom = -1
   private detach: (() => void) | null = null
+  private cursorLayer: CursorLayer | null = null
+  private perfMode: PerfMode = 'quality'
 
   constructor(
     private main: HTMLCanvasElement,
@@ -202,7 +207,7 @@ export class Engine {
     const r = container.getBoundingClientRect()
     this.w = Math.max(1, Math.floor(r.width))
     this.h = Math.max(1, Math.floor(r.height))
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.dprCap())
     for (const c of [this.main, this.live]) {
       c.width = Math.floor(this.w * this.dpr)
       c.height = Math.floor(this.h * this.dpr)
@@ -212,22 +217,71 @@ export class Engine {
     this.invalidate(true, true, true)
   }
 
+  private dprCap() {
+    return this.perfMode === 'quality' ? 2 : this.perfMode === 'balanced' ? 1.5 : 1
+  }
+
   get size() {
     return { w: this.w, h: this.h }
   }
 
+  attachCursorLayer(layer: CursorLayer) {
+    this.cursorLayer?.destroy()
+    this.cursorLayer = layer
+  }
+
+  get hasCursorLayer() {
+    return !!this.cursorLayer
+  }
+
+  get objectCount() {
+    return this.page.objects.length
+  }
+
+  setPerfMode(mode: PerfMode) {
+    if (mode === this.perfMode) return
+    this.perfMode = mode
+    metrics.setPerfMode(mode)
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.dprCap())
+    const r = this.main.getBoundingClientRect()
+    this.main.width = Math.floor(r.width * this.dpr)
+    this.main.height = Math.floor(r.height * this.dpr)
+    this.live.width = this.main.width
+    this.live.height = this.main.height
+    this.invalidate(true, true, true)
+  }
+
+  cursorVisual(): CursorContext {
+    const st = this.styles[this.tool]
+    const radius = (this.tool === 'eraser' ? this.styles.eraser.width / 2 : st.width / 2) * this.view.scale
+    return {
+      tool: this.tool,
+      color: st.color,
+      eraserRadiusPx: radius,
+      selected: this.selection.size > 0,
+      effects: this.perfMode === 'quality' ? 'full' : this.perfMode === 'balanced' ? 'reduced' : 'minimal',
+    }
+  }
+
+  flashCursorClick() {
+    this.cursorLayer?.flashClick()
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop)
-    this.onFrame?.(performance.now())
+    const now = performance.now()
+    this.onTick?.(now)
     if (this.lasers.length) {
       const before = this.lasers.length
-      this.lasers = this.lasers.filter((l) => performance.now() - l.born < LASER_MS)
+      this.lasers = this.lasers.filter((l) => now - l.born < LASER_MS)
       if (this.lasers.length !== before) this.dirtyLive = true
       if (this.lasers.length) this.dirtyLive = true
     }
-    if (this.dirtyMain) {
+    this.cursorLayer?.tick(now)
+    if (this.dirtyMain || this.dirtyRects.length) {
+      const rect = this.consumeDirtyRect()
       this.dirtyMain = false
-      this.renderMain()
+      this.renderMain(rect)
     }
     if (this.dirtyLive) {
       this.dirtyLive = false
@@ -239,8 +293,29 @@ export class Engine {
     }
   }
 
-  private invalidate(main: boolean, live = true, ui = false) {
-    if (main) this.dirtyMain = true
+  /** Union queued damage into one clipped repaint; fall back to a full redraw if it is large. */
+  private consumeDirtyRect(): Rect | null {
+    if (this.dirtyMain) {
+      this.dirtyRects.length = 0
+      return null
+    }
+    if (!this.dirtyRects.length) return null
+    const u = unionRects(this.dirtyRects)
+    this.dirtyRects.length = 0
+    if (!u || u.w * u.h > this.w * this.h * 0.45) return null
+    return { x: u.x - 12, y: u.y - 12, w: u.w + 24, h: u.h + 24 }
+  }
+
+  private screenRect(world: Rect): Rect {
+    const v = this.view
+    return { x: world.x * v.scale + v.x, y: world.y * v.scale + v.y, w: world.w * v.scale, h: world.h * v.scale }
+  }
+
+  private invalidate(main: boolean, live = true, ui = false, rect?: Rect) {
+    if (main) {
+      if (rect && !this.dirtyMain) this.dirtyRects.push(rect)
+      else this.dirtyMain = true
+    }
     if (live) this.dirtyLive = true
     if (ui) this.dirtyUI = true
   }
@@ -355,13 +430,13 @@ export class Engine {
 
   /* ───────────────────────── history ───────────────────────── */
 
-  private commit(next: Obj[]) {
+  private commit(next: Obj[], dirty?: Rect) {
     const p = this.page
     p.past.push(p.objects)
     if (p.past.length > HISTORY_LIMIT) p.past.shift()
     p.future = []
     p.objects = next
-    this.invalidate(true, true, true)
+    this.invalidate(true, true, true, dirty ? this.screenRect(dirty) : undefined)
     this.emit()
     this.documentChanged()
     this.onSpatialChange?.()
@@ -1097,11 +1172,19 @@ export class Engine {
         this.eraseSegment(d.last, wp)
         d.last = wp
         break
-      case 'move':
+      case 'move': {
         d.dx = wp.x - d.start.x
         d.dy = wp.y - d.start.y
-        this.invalidate(true, true, true)
+        const boxes = this.selectedObjects()
+          .filter((o) => d.ids.has(o.id))
+          .flatMap((o) => {
+            const b = bboxOf(o)
+            return [b, { x: b.x + d.dx, y: b.y + d.dy, w: b.w, h: b.h }]
+          })
+        const damage = unionRects(boxes)
+        this.invalidate(true, true, true, damage ? this.screenRect(damage) : undefined)
         return
+      }
       case 'marquee':
         d.cur = wp
         break
@@ -1122,18 +1205,22 @@ export class Engine {
         const anchor = this.resizeAnchor(d)
         const fx = Math.max(0.05, Math.abs(wp.x - anchor.x) / Math.max(1, Math.abs(d.rect.w)))
         const fy = Math.max(0.05, Math.abs(wp.y - anchor.y) / Math.max(1, Math.abs(d.rect.h)))
+        const before = d.base.map(bboxOf)
         this.previewResize(d, wp, fx, fy)
-        this.invalidate(true, true)
+        const damage = unionRects([...before, ...this.selectedObjects().map(bboxOf)])
+        this.invalidate(true, true, false, damage ? this.screenRect(damage) : undefined)
         return
       }
       case 'rotate': {
         const a = Math.atan2(wp.y - d.center.y, wp.x - d.center.x)
         const delta = a - d.angle
+        const before = d.base.map(bboxOf)
         this.page.objects = this.page.objects.map((o) => {
           const b = d.base.find((x) => x.id === o.id)
           return b ? { ...o, rot: b.rot + delta } : o
         })
-        this.invalidate(true, true)
+        const damage = unionRects([...before, ...this.selectedObjects().map(bboxOf)])
+        this.invalidate(true, true, false, damage ? this.screenRect(damage) : undefined)
         return
       }
     }
@@ -1174,12 +1261,14 @@ export class Engine {
         const p = d.obj.pts
         if (trimPts > 0 && p.length > 2 + trimPts * 2) p.length -= trimPts * 2
         if (d.obj.tool === 'laser') this.pushLaser(d.obj)
-        else this.commit([...this.page.objects, d.obj])
+        else this.commit([...this.page.objects, d.obj], bboxOf(d.obj))
         break
       }
       case 'shape': {
         const o = d.obj
-        if (Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * this.view.scale > 3) this.commit([...this.page.objects, o])
+        if (Math.hypot(o.x2 - o.x1, o.y2 - o.y1) * this.view.scale > 3) {
+          this.commit([...this.page.objects, o], bboxOf(o))
+        }
         break
       }
       case 'erase':
@@ -1276,15 +1365,20 @@ export class Engine {
     }
   }
 
-  setCursor(sp: Pt | null, mode: CursorMode = 'hover') {
+  /** One call per real tracking observation. Does NOT dirty the committed canvas. */
+  setCursor(sp: Pt | null, mode: CursorMode = 'hover', confidence = 1) {
     this.cursor = sp ? { x: sp.x, y: sp.y, mode } : null
-    this.dirtyLive = true
+    this.cursorLayer?.pose(sp, mode, confidence)
   }
 
   private eraseSegment(a: Pt, b: Pt) {
     const r = this.styles.eraser.width / 2
     const out: Obj[] = []
     let changed = false
+    let damage: Rect | null = null
+    const note = (o: Obj) => {
+      damage = damage ? unionRects([damage, bboxOf(o)])! : bboxOf(o)
+    }
     for (const o of this.page.objects) {
       if (o.locked) {
         out.push(o)
@@ -1294,15 +1388,19 @@ export class Engine {
         const pieces = eraseFromStroke(o, a, b, r, newId)
         if (pieces) {
           changed = true
+          note(o)
+          for (const p of pieces) note(p)
           out.push(...pieces)
         } else out.push(o)
-      } else if (touchesEraser(o, a, b, r)) changed = true
-      else out.push(o)
+      } else if (touchesEraser(o, a, b, r)) {
+        changed = true
+        note(o)
+      } else out.push(o)
     }
     if (changed) {
       this.page.objects = out
       this.pruneSelection()
-      this.invalidate(true, true, true)
+      this.invalidate(true, true, true, damage ? this.screenRect(damage) : undefined)
     }
   }
 
@@ -1397,7 +1495,8 @@ export class Engine {
     return card ? new Set([card.obj.id]) : new Set()
   }
 
-  private renderMain() {
+  private renderMain(clip: Rect | null = null) {
+    const t0 = performance.now()
     const d = this.drag?.kind === 'move' ? this.drag : null
     const bg = this.background()
     renderScene(this.mctx, this.page.objects, this.view, this.w, this.h, {
@@ -1408,10 +1507,14 @@ export class Engine {
       getImg: this.getImg,
       moving: d ? { ids: d.ids, dx: d.dx, dy: d.dy } : undefined,
       hidden: this.hiddenObjects(),
+      clip: clip ?? undefined,
+      effects: this.perfMode === 'performance' ? 'minimal' : this.perfMode === 'balanced' ? 'reduced' : 'full',
     })
+    metrics.markCanvasPaint('main', performance.now() - t0)
   }
 
   private renderLive() {
+    const t0 = performance.now()
     const c = this.lctx
     const { dpr, view } = this
     c.setTransform(1, 0, 0, 1, 0, 0)
@@ -1420,7 +1523,8 @@ export class Engine {
     const k = dpr * view.scale
     c.setTransform(k, 0, 0, k, dpr * view.x, dpr * view.y)
     const d = this.drag
-    if (d && (d.kind === 'draw' || d.kind === 'shape')) drawObject(c, d.obj, this.getImg, false)
+    const liveEffects = this.perfMode === 'performance' ? 'minimal' : 'reduced'
+    if (d && (d.kind === 'draw' || d.kind === 'shape')) drawObject(c, d.obj, this.getImg, false, liveEffects)
 
     // laser strokes fade out without entering the document
     const now = performance.now()
@@ -1428,7 +1532,7 @@ export class Engine {
       const age = (now - l.born) / LASER_MS
       c.save()
       c.globalAlpha = Math.max(0, 1 - age) * l.obj.opacity
-      drawObject(c, l.obj, this.getImg, false)
+      drawObject(c, l.obj, this.getImg, false, 'minimal')
       c.restore()
     }
 
@@ -1494,71 +1598,7 @@ export class Engine {
       c.setLineDash([])
     }
 
-    if (this.cursor) this.drawHandCursor(c)
-  }
-
-  private drawHandCursor(c: CanvasRenderingContext2D) {
-    const cur = this.cursor!
-    const st = this.styles[this.tool]
-    const isEraser = this.tool === 'eraser'
-    const sized = isEraser || isStrokeTool(this.tool)
-    const r = sized ? Math.max(4, (st.width * this.view.scale) / 2) : 5
-    c.save()
-    c.globalAlpha = 1
-    if (cur.mode === 'ui') {
-      c.beginPath()
-      c.arc(cur.x, cur.y, 13, 0, Math.PI * 2)
-      c.fillStyle = 'rgba(0,122,255,0.14)'
-      c.fill()
-      c.lineWidth = 2
-      c.strokeStyle = ACCENT
-      c.stroke()
-      c.beginPath()
-      c.arc(cur.x, cur.y, 3, 0, Math.PI * 2)
-      c.fillStyle = ACCENT
-      c.fill()
-      c.restore()
-      return
-    }
-    if (cur.mode === 'pan') {
-      c.beginPath()
-      c.arc(cur.x, cur.y, 16, 0, Math.PI * 2)
-      c.fillStyle = 'rgba(0,122,255,0.18)'
-      c.fill()
-      c.lineWidth = 2
-      c.strokeStyle = ACCENT
-      c.stroke()
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        c.beginPath()
-        c.moveTo(cur.x + dx * 6, cur.y + dy * 6)
-        c.lineTo(cur.x + dx * 11, cur.y + dy * 11)
-        c.stroke()
-      }
-      c.restore()
-      return
-    }
-    c.beginPath()
-    c.arc(cur.x, cur.y, r, 0, Math.PI * 2)
-    if (cur.mode === 'down' && !isEraser) {
-      c.globalAlpha = this.tool === 'highlighter' ? 0.5 : 0.9
-      c.fillStyle = sized ? st.color : ACCENT
-      c.fill()
-      c.globalAlpha = 1
-    } else if (cur.mode === 'down' && isEraser) {
-      c.fillStyle = 'rgba(0,0,0,0.08)'
-      c.fill()
-    }
-    c.lineWidth = 3.5
-    c.strokeStyle = 'rgba(255,255,255,0.95)'
-    c.stroke()
-    c.lineWidth = 1.5
-    c.strokeStyle = isEraser ? '#636366' : sized ? st.color : ACCENT
-    c.stroke()
-    c.beginPath()
-    c.arc(cur.x, cur.y, 1.8, 0, Math.PI * 2)
-    c.fillStyle = ACCENT
-    c.fill()
-    c.restore()
+    metrics.markCanvasPaint('live', performance.now() - t0)
   }
 
   /* ───────────────────────── document / export ───────────────────────── */

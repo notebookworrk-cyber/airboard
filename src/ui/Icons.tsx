@@ -78,6 +78,9 @@ const ICONS: Record<string, ReactNode> = {
   pdf: [P('M6 2h8l4 4v16H6Z'), P('M14 2v5h5'), P('M9 13h6M9 17h6')],
   svg: [P('M4 4h16v16H4Z'), P('m8 16 4-8 4 8M9.5 13h5')],
   gauge: [P('M4 18a8 8 0 1 1 16 0'), P('m12 14 4-4')],
+  bolt: P('M13 2 4 14h7l-1 8 9-12h-7Z'),
+  tutorial: [<circle key="a" cx="12" cy="12" r="9" />, P('M9.5 9a2.5 2.5 0 1 1 4.3 1.7c-.9.9-1.8 1.3-1.8 2.8'), P('M12 17h.01')],
+  more: [<circle key="a" cx="5" cy="12" r="1.4" />, <circle key="b" cx="12" cy="12" r="1.4" />, <circle key="c" cx="19" cy="12" r="1.4" />],
 }
 
 export type IconName = keyof typeof ICONS

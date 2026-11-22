@@ -105,6 +105,18 @@ export function WebcamPreview({ tracker, controller, config, onCalibrate, onHide
 
   useEffect(() => {
     const el = rootRef.current!
+    try {
+      const saved = localStorage.getItem('airboard.camPos')
+      if (saved) {
+        const p = JSON.parse(saved) as { x: number; y: number }
+        el.style.left = `${Math.max(8, Math.min(window.innerWidth - 240, p.x))}px`
+        el.style.top = `${Math.max(8, Math.min(window.innerHeight - 200, p.y))}px`
+        el.style.right = 'auto'
+        el.style.bottom = 'auto'
+      }
+    } catch {
+      /* ignore malformed position */
+    }
     let drag: { dx: number; dy: number } | null = null
     const down = (e: PointerEvent) => {
       if ((e.target as HTMLElement).closest('button')) return
@@ -124,6 +136,13 @@ export function WebcamPreview({ tracker, controller, config, onCalibrate, onHide
       el.style.bottom = 'auto'
     }
     const up = () => {
+      if (drag) {
+        try {
+          localStorage.setItem('airboard.camPos', JSON.stringify({ x: el.offsetLeft, y: el.offsetTop }))
+        } catch {
+          /* storage may be unavailable */
+        }
+      }
       drag = null
       delete el.dataset.dragging
     }

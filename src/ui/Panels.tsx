@@ -3,7 +3,7 @@ import type * as React from 'react'
 import type { Engine } from '../engine/Engine'
 import type { Background, Theme } from '../engine/types'
 import { bus } from '../tracking/bus'
-import { QUALITY_LABEL, saveTrackingConfig, type Quality, type TrackingConfig } from '../tracking/config'
+import { QUALITY_LABEL, saveTrackingConfig, type PerfMode, type Quality, type TrackingConfig } from '../tracking/config'
 import { classify, type HandFrame, type RawGesture } from '../tracking/gestures'
 import { metrics, type MetricsSnapshot } from '../tracking/metrics'
 import type { BoardManager } from '../storage/boardManager'
@@ -24,9 +24,10 @@ interface SettingsProps {
   onCalibrate: () => void
   onBoards: () => void
   onHelp: () => void
+  onTutorial: () => void
 }
 
-export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate, onBoards, onHelp }: SettingsProps) {
+export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate, onBoards, onHelp, onTutorial }: SettingsProps) {
   const state = engine.getState()
   const [tab, setTab] = useState<'appearance' | 'hand' | 'system'>('appearance')
   const patch = (p: Partial<TrackingConfig>) => {
@@ -112,6 +113,9 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
                   <Icon name="hand" size={16} /> Calibrate camera & gestures
                 </button>
                 <p className="hint">Saved on this device. You only need to redo it if the camera or your setup changes.</p>
+                <button className="pill-btn" onClick={onTutorial}>
+                  <Icon name="tutorial" size={16} /> Replay getting-started tour
+                </button>
               </Section>
             </>
           )}
@@ -119,6 +123,15 @@ export function SettingsDialog({ engine, config, onConfig, onClose, onCalibrate,
           {tab === 'system' && (
             <>
               <Section title="Performance">
+                <Choices<PerfMode>
+                  value={config.perfMode}
+                  options={[
+                    ['quality', 'High quality', 'sun'],
+                    ['balanced', 'Balanced', 'gauge'],
+                    ['performance', 'Performance', 'bolt'],
+                  ]}
+                  onChange={(v) => patch({ perfMode: v })}
+                />
                 <label className="field-row">
                   <span>Camera quality</span>
                   <select value={config.quality} onChange={(e) => patch({ quality: e.target.value as Quality })}>
@@ -365,19 +378,27 @@ export function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
           <Icon name="close" size={14} />
         </button>
       </header>
-      {row('Camera', `${m.cameraFps.toFixed(1)} FPS`)}
-      {row('Tracking', `${m.trackFps.toFixed(1)} FPS`, m.trackFps >= 25)}
-      {row('Render', `${m.renderFps.toFixed(0)} FPS`)}
-      {row('Inference', `${m.inferMs.toFixed(1)} ms · p95 ${m.inferP95.toFixed(1)} ms`)}
-      {row('Cursor latency*', `${m.cursorLatency.toFixed(0)} ms`)}
+      {row('Hand tracking', `${m.trackFps.toFixed(1)} FPS`, m.trackFps >= 25)}
+      {row('Cursor render', `${m.cursorFps.toFixed(0)} FPS`, m.cursorFps >= 50)}
+      {row('Canvas render', `${m.canvasFps.toFixed(0)} paints/s`)}
+      <div className="metric-sub">
+        {row('Camera frames', `${m.cameraFps.toFixed(1)} FPS`)}
+        {row('Paint cost*', `main ${m.mainPaintMs.toFixed(1)} · live ${m.livePaintMs.toFixed(1)} ms`)}
+      </div>
+      {row('Inference', `${m.inferMs.toFixed(1)} ms · p50 ${m.inferP50.toFixed(1)} · p95 ${m.inferP95.toFixed(1)}`)}
+      {row('Capture → detect*', `${m.detectMs.toFixed(0)} ms`)}
+      {row('Cursor delay*', `${m.paintDelayMs.toFixed(0)} ms`)}
       {row('Dropped', String(m.dropped))}
       {row('Confidence', m.confidence.toFixed(2))}
       {row('State', m.state)}
       {row('Gesture', m.gesture)}
-      {row('Quality', `${m.quality} · ${m.delegate}`)}
+      {row('Mode', `${m.perfMode} · ${m.quality} · ${m.delegate}`)}
       {row('Busy*', `${m.busyPct.toFixed(1)}%`)}
       {row('Heap', m.heapMB ? `${m.heapMB.toFixed(0)} MB` : 'n/a')}
-      <p className="hint">* pipeline estimate; browsers do not expose true CPU usage.</p>
+      <p className="hint">
+        Tracking FPS counts real inferences only. Cursor/canvas counts are actual paints, not display refresh.
+        * estimates — see README.
+      </p>
     </div>
   )
 }

@@ -1,4 +1,5 @@
 export type Quality = 'high' | 'balanced' | 'performance'
+export type PerfMode = 'quality' | 'balanced' | 'performance'
 
 export interface TrackingConfig {
   /** 'auto' keeps one-hand tracking (fastest). Choosing a hand enables two-hand detection. */
@@ -17,6 +18,8 @@ export interface TrackingConfig {
   /** multiplier on the frames a new pose must survive */
   gestureStability: number
   quality: Quality
+  /** Visual/canvas budget. Camera resolution is controlled by `quality`. */
+  perfMode: PerfMode
   adaptive: boolean
   showLandmarks: boolean
 }
@@ -33,6 +36,7 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   doubleThumbThreshold: 0.72,
   gestureStability: 1,
   quality: 'high',
+  perfMode: 'quality',
   adaptive: true,
   showLandmarks: true,
 }

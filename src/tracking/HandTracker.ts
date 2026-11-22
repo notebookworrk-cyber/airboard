@@ -198,11 +198,19 @@ export class HandTracker {
     let goodWindows = 0
     this.setStatus('searching')
 
-    const tick = () => {
+    const tick = (_now: number, meta?: { mediaTime?: number }) => {
       if (id !== this.runId || !this.running) return
       metrics.markCameraFrame()
+      // A hidden tab must not accumulate inference work or a frame backlog.
+      if (document.hidden) {
+        schedule()
+        return
+      }
       if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime
+        const captureAge = meta && typeof meta.mediaTime === 'number'
+          ? Math.max(0, (video.currentTime - meta.mediaTime) * 1000)
+          : 0
         const t0 = performance.now()
         const ts = t0 > lastTs ? t0 : lastTs + 1 // MediaPipe needs strictly increasing timestamps
         lastTs = ts
@@ -211,7 +219,7 @@ export class HandTracker {
           const t1 = performance.now()
           inferMs += t1 - t0
           frames++
-          metrics.markInference(t1 - t0)
+          metrics.markInference(t1 - t0, captureAge)
           const hand = this.pickHand(res.landmarks, res.handedness)
           if (hand) {
             this.setStatus('tracking')

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { bboxOf, eraseFromStroke, scaleObj, translateObj } from '../engine/geometry'
 import type { StrokeObj } from '../engine/types'
 import { classify, GestureStabilizer, type HandFrame } from '../tracking/gestures'
+import { ObservationBuffer } from '../tracking/interpolate'
 
 const P = (x: number, y: number) => ({ x, y, z: 0 })
 
@@ -74,6 +75,51 @@ describe('gesture stabiliser', () => {
     s.update('pinch')
     s.reset()
     expect(s.stable).toBe('none')
+  })
+})
+
+describe('timestamped cursor interpolation', () => {
+  it('returns no sample before any observation', () => {
+    const b = new ObservationBuffer()
+    expect(b.sample(1000)).toBeNull()
+    expect(b.stale(1000)).toBe(true)
+  })
+
+  it('interpolates between 30 Hz observations instead of jumping', () => {
+    const b = new ObservationBuffer()
+    b.push(1000, 100, 100)
+    b.push(1034, 200, 100)
+    const mid = b.sample(1017, 0)!
+    expect(mid.x).toBeGreaterThan(100)
+    expect(mid.x).toBeLessThan(200)
+    expect(mid.extrapolated).toBe(false)
+    expect(mid.age).toBe(0)
+  })
+
+  it('caps extrapolation to a short, damped interval', () => {
+    const b = new ObservationBuffer()
+    b.push(1000, 0, 0)
+    b.push(1034, 100, 0)
+    const far = b.sample(1200, 0)!
+    expect(far.extrapolated).toBe(true)
+    expect(far.x).toBeLessThan(200)
+    expect(far.x).toBeGreaterThan(100)
+  })
+
+  it('goes stale so drawing can be stopped safely', () => {
+    const b = new ObservationBuffer()
+    b.push(1000, 50, 50)
+    expect(b.stale(1249, 250)).toBe(false)
+    expect(b.stale(1251, 250)).toBe(true)
+    expect(b.age(1300)).toBe(300)
+  })
+
+  it('never counts interpolated samples as new observations', () => {
+    const b = new ObservationBuffer()
+    b.push(1000, 10, 10)
+    b.push(1034, 40, 10)
+    b.sample(1017)
+    expect(b.size).toBe(2)
   })
 })
 

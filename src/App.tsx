@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Engine } from './engine/Engine'
+import { CursorLayer } from './engine/CursorLayer'
 import type { EngineState, TextEditRequest, Tool } from './engine/types'
 import { BoardManager } from './storage/boardManager'
 import { bus } from './tracking/bus'
@@ -11,7 +12,33 @@ import { Icon } from './ui/Icons'
 import { ConvertDialog, HelpPopover, TextEditor } from './ui/Overlays'
 import { BoardsDialog, CalibrationDialog, DiagnosticsPanel, SettingsDialog, SpatialCard } from './ui/Panels'
 import { Toolbar } from './ui/Toolbar'
+import { Tutorial, tutorialSeen } from './ui/Tutorial'
 import { WebcamPreview } from './ui/WebcamPreview'
+
+const TOOL_HINTS: Partial<Record<Tool, string>> = {
+  pen: 'Hold pinch to write. Release to finish the stroke.',
+  pencil: 'Hold pinch to sketch fine, textured lines.',
+  marker: 'Hold pinch to write a broad, opaque line.',
+  highlighter: 'Hold pinch to highlight — strokes blend underneath.',
+  brush: 'Hold pinch; stroke width follows your speed.',
+  calligraphy: 'Hold pinch; line width follows direction.',
+  neon: 'Hold pinch to draw a glowing line.',
+  laser: 'Hold pinch to point — laser marks fade away.',
+  eraser: 'Hold pinch and move over ink to erase. Size is in the panel above.',
+  select: 'Point at an object and pinch to select. Drag the handles to resize or rotate.',
+  lasso: 'Hold pinch and draw a loop to select several objects.',
+  line: 'Hold pinch, drag, then release to place the line.',
+  arrow: 'Hold pinch, drag, then release to place the arrow.',
+  rect: 'Hold pinch and drag to draw a rectangle.',
+  roundRect: 'Hold pinch and drag to draw a rounded rectangle.',
+  ellipse: 'Hold pinch and drag to draw an ellipse.',
+  triangle: 'Hold pinch and drag to draw a triangle.',
+  polygon: 'Hold pinch and drag; thickness sets the number of sides.',
+  connector: 'Hold pinch and drag to connect two points.',
+  text: 'Pinch where you want text, then type.',
+  sticky: 'Pinch to place a sticky note, then type.',
+  image: 'Drop an image here, or press I to insert one.',
+}
 
 const KEY_TOOLS: Record<string, Tool> = {
   v: 'select', s: 'lasso', p: 'pen', n: 'pencil', m: 'marker', b: 'brush', c: 'calligraphy',
@@ -39,6 +66,8 @@ export default function App() {
   const [calibrate, setCalibrate] = useState(false)
   const [boards, setBoards] = useState(false)
   const [preview, setPreview] = useState(true)
+  const [tutorial, setTutorial] = useState(false)
+  const [hint, setHint] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
   const say = useCallback((msg: string) => {
@@ -51,10 +80,11 @@ export default function App() {
   useEffect(() => {
     const eng = new Engine(mainRef.current!, liveRef.current!)
     eng.attach(hostRef.current!)
+    const cursorLayer = new CursorLayer(hostRef.current!, () => eng.cursorVisual())
+    eng.attachCursorLayer(cursorLayer)
     eng.onChange = setEs
     eng.onTextEdit = setTextReq
     eng.onNotify = say
-    eng.onFrame = () => metrics.markRender()
     eng.onInteractionStart = () => {
       const a = document.activeElement
       if (a instanceof HTMLTextAreaElement && a.classList.contains('text-editor')) a.blur()
@@ -82,6 +112,7 @@ export default function App() {
       metrics.setGesture(l)
     }
     controller.onState = (s, score) => bus.state?.(s, score)
+    eng.onTick = (t) => controller.tick(t)
     const tracker = new HandTracker({
       onFrame: (f, t) => {
         controller.update(f, t)
@@ -97,7 +128,7 @@ export default function App() {
 
     ;(window as unknown as { __airboard?: Engine }).__airboard = eng
     // Devtools handle for testing the gesture pipeline without a camera.
-    ;(window as unknown as { __airboardTracking?: unknown }).__airboardTracking = { controller, tracker }
+    ;(window as unknown as { __airboardTracking?: unknown }).__airboardTracking = { controller, tracker, metrics }
 
     const bm = new BoardManager(eng)
     bm.bindPageLifecycle()
@@ -108,6 +139,7 @@ export default function App() {
     setEs(eng.getState())
     return () => {
       tracker.stop()
+      cursorLayer.destroy()
       eng.destroy()
     }
     // config is applied through the effect below; read once at construction.
@@ -119,11 +151,27 @@ export default function App() {
     if (!tracking) return
     tracking.controller.setConfig(config)
     tracking.tracker.setConfig(config)
+    engine?.setPerfMode(config.perfMode)
     if (previousHand.current !== config.dominantHand) {
       previousHand.current = config.dominantHand
       if (tracking.tracker.isRunning) tracking.tracker.restart()
     }
-  }, [config, tracking])
+  }, [config, tracking, engine])
+
+  useEffect(() => {
+    if (!tutorialSeen()) {
+      const t = window.setTimeout(() => setTutorial(true), 600)
+      return () => window.clearTimeout(t)
+    }
+  }, [])
+
+  const tool = es?.tool
+  useEffect(() => {
+    if (!tool) return
+    setHint(TOOL_HINTS[tool] ?? null)
+    const t = window.setTimeout(() => setHint(null), 4200)
+    return () => window.clearTimeout(t)
+  }, [tool])
 
   useEffect(() => {
     engine?.onFrameUI?.()
@@ -401,11 +449,19 @@ export default function App() {
               onCalibrate={() => { setSettings(false); setCalibrate(true) }}
               onBoards={() => { setSettings(false); setBoards(true) }}
               onHelp={() => { setSettings(false); setHelp(true) }}
+              onTutorial={() => { setSettings(false); setTutorial(true) }}
             />
           )}
           {calibrate && <CalibrationDialog config={config} onConfig={updateConfig} onClose={() => setCalibrate(false)} />}
           {boards && manager && <BoardsDialog manager={manager} currentId={engine.boardIdValue} onClose={() => setBoards(false)} />}
           {es.diagnostics && <DiagnosticsPanel onClose={() => engine.setDiagnostics(false)} />}
+          {hint && !tutorial && (
+            <div className="hint-chip" role="status">
+              <b>{es.tool.charAt(0).toUpperCase() + es.tool.slice(1)}</b>
+              <span>{hint}</span>
+            </div>
+          )}
+          {tutorial && <Tutorial engine={engine} onClose={() => setTutorial(false)} />}
         </>
       )}
 

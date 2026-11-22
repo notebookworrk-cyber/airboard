@@ -38,11 +38,30 @@ Keyboard: `V S P N M B C G H J E L A R D O Y Q K T U` tools, `I` image, `Space`-
 - `HandTracker.ts` — camera, GPU→CPU fallback, per-frame confidence/handedness, adaptive resolution (640 → 480 → 360) driven by measured inference time.
 - `gestures.ts` — pinch hysteresis, finger-extension classifier, stabiliser, explicit hand states (`SEARCHING`, `TRACKING`, `LOW_CONFIDENCE`, `TRACKING_LOST`, `REACQUIRING`), double-thumb detector, UI hit-testing.
 - `config.ts` — dominant hand, mirror, sensitivity, smoothing, stability, calibration bounds; persisted in localStorage.
-- `metrics.ts` — real camera / tracking / render FPS, inference p50+p95, dropped frames, latency estimate, long-task busy estimate, heap.
+- `metrics.ts` — three independent FPS counters plus inference p50/p95, dropped frames, latency estimates, busy estimate and heap.
+- `interpolate.ts` — timestamped observation buffer used only by the cursor renderer. It resamples real detections in time; interpolated points are never counted as detections.
 
-The diagnostics panel (top-right gauge button) shows measured values. Render FPS on one test machine was ~60; tracking FPS is not reported here because the test browser denied camera access — measure it on your own webcam before trusting the 30 FPS target.
+The diagnostics panel (top-right gauge button) reports **three separate numbers**:
+
+| Row | Meaning |
+| --- | --- |
+| Hand tracking | Successful `detectForVideo` calls per second. Never inflated by rAF or interpolation. |
+| Cursor render | Actual paints of the small cursor canvas (target ≈ 60 on a 60 Hz display). |
+| Canvas render | Actual committed-canvas paints per second. Zero while idle is correct. |
+
+It also shows camera presentation FPS, inference p50/p95, capture→detect and cursor-delay estimates (marked `*` — browsers do not expose true capture or display timestamps), dropped frames, state, gesture, quality and heap.
+
+### Performance model
+
+The committed canvas uses dirty-region repainting: an erase or move repaints only the union of affected object bounds (plus a 12 px pad), with a full redraw only when damage exceeds 45 % of the viewport. Background grid/dots use a cached bitmap pattern instead of thousands of `fillRect` calls. The cursor lives in its own small composited canvas and is interpolated from timestamped observations at display rate, with ≤ 60 ms damped extrapolation and a hard 250 ms staleness cutoff that stops drawing and dims the cursor.
+
+Settings → System offers High quality / Balanced / Performance. These change DPR cap, live glow effects and camera resolution; the detection model and confidence thresholds are unchanged.
 
 Calibration is available from the webcam card and from Settings → Hand tracking.
+
+## First-use tutorial
+
+On first launch a skippable, six-step card walks through move → click → write → erase → pan → select. Steps are confirmed by real gesture/stroke events. Replay it from Settings → Hand tracking → "Replay getting-started tour".
 
 ## Boards
 
@@ -65,6 +84,20 @@ Optional, lightweight CSS 3D presentation for a selected image: perspective tilt
 - `src/ui/` — React UI (high-frequency data bypasses React via `bus`)
 - `src/storage/` — IndexedDB persistence and board lifecycle
 - `src/ocr.ts` — handwriting recognition adapter
+
+## Measured performance (in-app Chromium, i7-6500U, no webcam)
+
+Synthetic document of committed strokes, dotted background, dev build:
+
+| Case | Before 1.2 | After 1.2 |
+| --- | --- | --- |
+| Idle frame interval (400 strokes) | 18.0 ms | 17.0 ms |
+| Cursor updates at 30 Hz | 17.0 ms | 16.7 ms (cursor paints 59/s, 0.06 ms each) |
+| Erase sweep | 19.4 ms at 400 strokes (p95 33.4 ms) | 17.0 ms at 1600 strokes (p95 16.8 ms) |
+| Full-scene redraw, 1600 strokes | 45.5 ms/frame | 17.3 ms/frame (rare: only view/page changes) |
+| Clipped redraw, 1600 strokes | — | 1.3 ms/frame |
+
+Hand-tracking FPS is not reported here: the embedded test browser denies camera permission on every origin. The 30 FPS tracking target must be verified with a real webcam; the dashboard gives the exact counter to read.
 
 ## Browser support
 

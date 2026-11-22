@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { COLORS, type EngineState, type EraserMode, type Tool } from '../engine/types'
 import { Icon, type IconName } from './Icons'
 
@@ -10,69 +10,160 @@ interface Props {
   onEraserMode: (m: EraserMode) => void
 }
 
-const GROUPS: { tool: Tool; icon: IconName; label: string; key: string }[][] = [
-  [
-    { tool: 'select', icon: 'select', label: 'Select', key: 'V' },
-    { tool: 'lasso', icon: 'lasso', label: 'Lasso', key: 'S' },
-  ],
-  [
-    { tool: 'pen', icon: 'pen', label: 'Ballpoint pen', key: 'P' },
-    { tool: 'pencil', icon: 'pencil', label: 'Pencil', key: 'N' },
-    { tool: 'marker', icon: 'marker', label: 'Marker', key: 'M' },
-    { tool: 'brush', icon: 'brush', label: 'Brush', key: 'B' },
-    { tool: 'calligraphy', icon: 'calligraphy', label: 'Calligraphy pen', key: 'C' },
-    { tool: 'neon', icon: 'neon', label: 'Neon pen', key: 'G' },
-    { tool: 'highlighter', icon: 'highlighter', label: 'Highlighter', key: 'H' },
-    { tool: 'laser', icon: 'laser', label: 'Laser pointer', key: 'J' },
-    { tool: 'eraser', icon: 'eraser', label: 'Eraser', key: 'E' },
-  ],
-  [
-    { tool: 'line', icon: 'line', label: 'Line', key: 'L' },
-    { tool: 'arrow', icon: 'arrow', label: 'Arrow', key: 'A' },
-    { tool: 'rect', icon: 'rect', label: 'Rectangle', key: 'R' },
-    { tool: 'roundRect', icon: 'roundRect', label: 'Rounded rectangle', key: 'D' },
-    { tool: 'ellipse', icon: 'circle', label: 'Ellipse', key: 'O' },
-    { tool: 'triangle', icon: 'triangle', label: 'Triangle', key: 'Y' },
-    { tool: 'polygon', icon: 'polygon', label: 'Polygon', key: 'Q' },
-    { tool: 'connector', icon: 'connector', label: 'Connector', key: 'K' },
-  ],
-  [
-    { tool: 'text', icon: 'text', label: 'Text', key: 'T' },
-    { tool: 'sticky', icon: 'sticky', label: 'Sticky note', key: 'U' },
-    { tool: 'image', icon: 'image', label: 'Insert image', key: 'I' },
-  ],
+type Entry = { tool: Tool; icon: IconName; label: string; key: string }
+
+const SELECT: Entry[] = [
+  { tool: 'select', icon: 'select', label: 'Select', key: 'V' },
+  { tool: 'lasso', icon: 'lasso', label: 'Lasso select', key: 'S' },
 ]
 
-const SHAPE_TOOLS = new Set<Tool>(['line', 'arrow', 'rect', 'roundRect', 'ellipse', 'triangle', 'polygon', 'connector'])
+const PENS: Entry[] = [
+  { tool: 'pen', icon: 'pen', label: 'Ballpoint pen', key: 'P' },
+  { tool: 'pencil', icon: 'pencil', label: 'Pencil', key: 'N' },
+  { tool: 'marker', icon: 'marker', label: 'Marker', key: 'M' },
+  { tool: 'highlighter', icon: 'highlighter', label: 'Highlighter', key: 'H' },
+  { tool: 'eraser', icon: 'eraser', label: 'Eraser', key: 'E' },
+]
+
+const MORE_PENS: Entry[] = [
+  { tool: 'brush', icon: 'brush', label: 'Brush', key: 'B' },
+  { tool: 'calligraphy', icon: 'calligraphy', label: 'Calligraphy pen', key: 'C' },
+  { tool: 'neon', icon: 'neon', label: 'Neon pen', key: 'G' },
+  { tool: 'laser', icon: 'laser', label: 'Laser pointer', key: 'J' },
+]
+
+const SHAPES: Entry[] = [
+  { tool: 'line', icon: 'line', label: 'Line', key: 'L' },
+  { tool: 'arrow', icon: 'arrow', label: 'Arrow', key: 'A' },
+  { tool: 'rect', icon: 'rect', label: 'Rectangle', key: 'R' },
+  { tool: 'roundRect', icon: 'roundRect', label: 'Rounded rectangle', key: 'D' },
+  { tool: 'ellipse', icon: 'circle', label: 'Ellipse', key: 'O' },
+  { tool: 'triangle', icon: 'triangle', label: 'Triangle', key: 'Y' },
+  { tool: 'polygon', icon: 'polygon', label: 'Polygon', key: 'Q' },
+  { tool: 'connector', icon: 'connector', label: 'Connector', key: 'K' },
+]
+
+const INSERT: Entry[] = [
+  { tool: 'text', icon: 'text', label: 'Text', key: 'T' },
+  { tool: 'sticky', icon: 'sticky', label: 'Sticky note', key: 'U' },
+]
+
+const SHAPE_TOOLS = new Set<Tool>(SHAPES.map((s) => s.tool))
+const PEN_TOOLS = new Set<Tool>(MORE_PENS.map((p) => p.tool))
 const HAS_SETTINGS = new Set<Tool>([
-  'pen', 'pencil', 'marker', 'brush', 'calligraphy', 'neon', 'highlighter', 'laser',
-  'eraser', 'line', 'arrow', 'rect', 'roundRect', 'ellipse', 'triangle', 'polygon', 'connector', 'text', 'sticky',
+  ...PENS.map((p) => p.tool), ...MORE_PENS.map((p) => p.tool), ...SHAPES.map((s) => s.tool),
+  'text', 'sticky',
 ])
 
+function ToolButton({ e, active, onClick }: { e: Entry; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      className="icon-btn"
+      data-active={active}
+      title={`${e.label} (${e.key})`}
+      aria-label={e.label}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      <Icon name={e.icon} />
+    </button>
+  )
+}
+
 export function Toolbar({ state, onTool, onStyle, onImage, onEraserMode }: Props) {
+  const [open, setOpen] = useState<'pens' | 'shapes' | null>(null)
+  const [lastShape, setLastShape] = useState<Entry>(SHAPES[2])
+  const root = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (SHAPE_TOOLS.has(state.tool)) {
+      const found = SHAPES.find((s) => s.tool === state.tool)
+      if (found) setLastShape(found)
+    }
+  }, [state.tool])
+
+  useEffect(() => {
+    if (!open) return
+    const away = (ev: PointerEvent) => {
+      if (!root.current?.contains(ev.target as Node)) setOpen(null)
+    }
+    const esc = (ev: KeyboardEvent) => ev.key === 'Escape' && setOpen(null)
+    document.addEventListener('pointerdown', away)
+    document.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('pointerdown', away)
+      document.removeEventListener('keydown', esc)
+    }
+  }, [open])
+
+  const pick = (t: Tool) => {
+    onTool(t)
+    setOpen(null)
+  }
+  const shapeActive = SHAPE_TOOLS.has(state.tool)
+  const penActive = PEN_TOOLS.has(state.tool)
+
   return (
     <>
       {HAS_SETTINGS.has(state.tool) && (
         <ToolSettings state={state} onStyle={onStyle} onEraserMode={onEraserMode} />
       )}
-      <nav className="toolbar surface" aria-label="Tools">
-        {GROUPS.map((g, i) => (
-          <div className="tool-group" key={i}>
-            {g.map((t) => (
-              <button
-                key={t.tool}
-                className="icon-btn"
-                data-active={state.tool === t.tool}
-                title={`${t.label} (${t.key})`}
-                aria-label={t.label}
-                aria-pressed={state.tool === t.tool}
-                onClick={() => (t.tool === 'image' ? onImage() : onTool(t.tool))}
-              >
-                <Icon name={t.icon} />
-              </button>
-            ))}
+      <nav className="toolbar surface" aria-label="Tools" ref={root}>
+        <div className="tool-group">
+          {SELECT.map((e) => <ToolButton key={e.tool} e={e} active={state.tool === e.tool} onClick={() => pick(e.tool)} />)}
+        </div>
+
+        <div className="tool-group">
+          {PENS.map((e) => <ToolButton key={e.tool} e={e} active={state.tool === e.tool} onClick={() => pick(e.tool)} />)}
+          <div className="flyout-anchor">
+            <button
+              className="icon-btn"
+              data-active={penActive}
+              title="More pens"
+              aria-label="More pens"
+              aria-expanded={open === 'pens'}
+              onClick={() => setOpen((v) => (v === 'pens' ? null : 'pens'))}
+            >
+              <Icon name="more" />
+            </button>
+            {open === 'pens' && (
+              <div className="flyout surface" role="menu" aria-label="More pens">
+                {MORE_PENS.map((e) => (
+                  <ToolButton key={e.tool} e={e} active={state.tool === e.tool} onClick={() => pick(e.tool)} />
+                ))}
+              </div>
+            )}
           </div>
-        ))}
+        </div>
+
+        <div className="tool-group">
+          <div className="flyout-anchor">
+            <button
+              className="icon-btn"
+              data-active={shapeActive}
+              title="Shapes"
+              aria-label="Shapes"
+              aria-expanded={open === 'shapes'}
+              onClick={() => setOpen((v) => (v === 'shapes' ? null : 'shapes'))}
+            >
+              <Icon name={lastShape.icon} />
+            </button>
+            {open === 'shapes' && (
+              <div className="flyout surface wide" role="menu" aria-label="Shapes">
+                {SHAPES.map((e) => (
+                  <ToolButton key={e.tool} e={e} active={state.tool === e.tool} onClick={() => pick(e.tool)} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="tool-group">
+          {INSERT.map((e) => <ToolButton key={e.tool} e={e} active={state.tool === e.tool} onClick={() => pick(e.tool)} />)}
+          <button className="icon-btn" title="Insert image (I)" aria-label="Insert image" onClick={onImage}>
+            <Icon name="image" />
+          </button>
+        </div>
       </nav>
     </>
   )
@@ -89,7 +180,7 @@ function ToolSettings({ state, onStyle, onEraserMode }: Pick<Props, 'state' | 'o
   const widthLabel = isText ? 'Size' : isEraser ? 'Size' : isShape ? 'Border' : 'Thickness'
 
   return (
-    <div className="settings surface" key={tool} role="group" aria-label="Tool settings">
+    <div className="settings surface" key={tool} role="group" aria-label={`${tool} settings`}>
       {!isEraser && (
         <div className="swatches">
           {COLORS.map((c) => (

@@ -29,7 +29,7 @@ function pathPoints(ctx: CanvasRenderingContext2D, pts: number[]) {
   for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1])
 }
 
-function drawStroke(ctx: CanvasRenderingContext2D, o: StrokeObj, blend: boolean) {
+function drawStroke(ctx: CanvasRenderingContext2D, o: StrokeObj, blend: boolean, effects: RenderEffects) {
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
   ctx.strokeStyle = o.color
@@ -98,13 +98,15 @@ function drawStroke(ctx: CanvasRenderingContext2D, o: StrokeObj, blend: boolean)
       break
     }
     case 'neon': {
-      ctx.shadowColor = o.color
-      ctx.shadowBlur = o.width * 2.4
+      if (effects === 'full') {
+        ctx.shadowColor = o.color
+        ctx.shadowBlur = o.width * 2.4
+      }
       ctx.strokeStyle = o.color
       ctx.lineWidth = o.width * 0.8
       smoothPath(ctx, o.pts)
       ctx.stroke()
-      ctx.shadowBlur = o.width * 0.8
+      if (effects === 'full') ctx.shadowBlur = o.width * 0.8
       ctx.strokeStyle = '#ffffff'
       ctx.globalAlpha = o.opacity * 0.85
       ctx.lineWidth = Math.max(1, o.width * 0.28)
@@ -121,8 +123,10 @@ function drawStroke(ctx: CanvasRenderingContext2D, o: StrokeObj, blend: boolean)
       break
     case 'laser':
       ctx.globalAlpha = o.opacity
-      ctx.shadowColor = o.color
-      ctx.shadowBlur = 12
+      if (effects === 'full') {
+        ctx.shadowColor = o.color
+        ctx.shadowBlur = 12
+      }
       smoothPath(ctx, o.pts)
       ctx.stroke()
       ctx.shadowBlur = 0
@@ -246,7 +250,7 @@ function drawSticky(ctx: CanvasRenderingContext2D, o: Extract<Obj, { type: 'stic
   o.text.split('\n').forEach((line, i) => ctx.fillText(line, o.x + 14, o.y + 16 + i * lh))
 }
 
-export function drawObject(ctx: CanvasRenderingContext2D, o: Obj, getImg: ImageLookup, blend = true) {
+export function drawObject(ctx: CanvasRenderingContext2D, o: Obj, getImg: ImageLookup, blend = true, effects: RenderEffects = 'full') {
   ctx.save()
   if (o.rot) {
     const c = objectCenter(o)
@@ -256,7 +260,7 @@ export function drawObject(ctx: CanvasRenderingContext2D, o: Obj, getImg: ImageL
   }
   switch (o.type) {
     case 'stroke':
-      drawStroke(ctx, o, blend)
+      drawStroke(ctx, o, blend, effects)
       break
     case 'text':
       drawText(ctx, o)
@@ -273,35 +277,50 @@ export function drawObject(ctx: CanvasRenderingContext2D, o: Obj, getImg: ImageL
   ctx.restore()
 }
 
+const patternCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern | null>>()
+
+/** A one-tile bitmap reused for both grid and dot backgrounds. */
+function gridPattern(ctx: CanvasRenderingContext2D, tile: number, dotted: boolean, color: string) {
+  let map = patternCache.get(ctx)
+  if (!map) {
+    map = new Map()
+    patternCache.set(ctx, map)
+  }
+  const key = `${tile}|${dotted ? 1 : 0}|${color}`
+  if (map.has(key)) return map.get(key) ?? null
+  const c = document.createElement('canvas')
+  c.width = c.height = Math.max(1, tile)
+  const g = c.getContext('2d')!
+  g.fillStyle = color
+  if (dotted) {
+    const s = Math.max(1, Math.round(tile / 20))
+    g.fillRect(0, 0, s, s)
+  } else {
+    g.fillRect(0, 0, 1, c.height)
+    g.fillRect(0, 0, c.width, 1)
+  }
+  const pattern = ctx.createPattern(c, 'repeat')
+  map.set(key, pattern)
+  return pattern
+}
+
 function drawGrid(ctx: CanvasRenderingContext2D, view: View, w: number, h: number, dpr: number, dotted: boolean, color: string) {
   let step = 32
   while (step * view.scale < 16) step *= 2
   const sx = step * view.scale
+  if (sx * dpr < 2) return
   const startX = Math.floor(-view.x / sx) * sx + view.x
   const startY = Math.floor(-view.y / sx) * sx + view.y
-  ctx.strokeStyle = color
-  ctx.fillStyle = color
-  if (dotted) {
-    const s = 1.5 * dpr
-    for (let x = startX; x < w; x += sx) {
-      for (let y = startY; y < h; y += sx) {
-        ctx.fillRect(Math.round(x * dpr - s / 2), Math.round(y * dpr - s / 2), s, s)
-      }
-    }
-  } else {
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    for (let x = startX; x < w; x += sx) {
-      ctx.moveTo(Math.round(x * dpr) + 0.5, 0)
-      ctx.lineTo(Math.round(x * dpr) + 0.5, h * dpr)
-    }
-    for (let y = startY; y < h; y += sx) {
-      ctx.moveTo(0, Math.round(y * dpr) + 0.5)
-      ctx.lineTo(w * dpr, Math.round(y * dpr) + 0.5)
-    }
-    ctx.stroke()
-  }
+  const pattern = gridPattern(ctx, Math.round(sx * dpr), dotted, color)
+  if (!pattern) return
+  ctx.save()
+  ctx.translate(startX * dpr, startY * dpr)
+  ctx.fillStyle = pattern
+  ctx.fillRect(-startX * dpr, -startY * dpr, w * dpr, h * dpr)
+  ctx.restore()
 }
+
+export type RenderEffects = 'full' | 'reduced' | 'minimal'
 
 export interface SceneOpts {
   dpr: number
@@ -311,13 +330,25 @@ export interface SceneOpts {
   getImg: ImageLookup
   moving?: { ids: Set<string>; dx: number; dy: number }
   hidden?: Set<string>
+  /** screen-pixel rect to repaint; everything outside it is left untouched */
+  clip?: Rect
+  effects?: RenderEffects
 }
 
 /** Draws objects into ctx for a viewport of w×h CSS pixels. */
 export function renderScene(ctx: CanvasRenderingContext2D, objects: Obj[], view: View, w: number, h: number, opts: SceneOpts) {
   const { dpr } = opts
+  const effects = opts.effects ?? 'full'
+  const clipped = !!opts.clip
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.globalAlpha = 1
+  if (clipped) {
+    const r = opts.clip!
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(r.x * dpr, r.y * dpr, r.w * dpr, r.h * dpr)
+    ctx.clip()
+  }
   if (opts.background) {
     ctx.fillStyle = opts.background
     ctx.fillRect(0, 0, w * dpr, h * dpr)
@@ -327,6 +358,15 @@ export function renderScene(ctx: CanvasRenderingContext2D, objects: Obj[], view:
   if (opts.pattern) drawGrid(ctx, view, w, h, dpr, opts.pattern === 'dotted', opts.patternColor ?? '#d2d2d7')
 
   const vp: Rect = { x: -view.x / view.scale, y: -view.y / view.scale, w: w / view.scale, h: h / view.scale }
+  const c = opts.clip
+  const query: Rect = c
+    ? {
+        x: (c.x - view.x) / view.scale,
+        y: (c.y - view.y) / view.scale,
+        w: c.w / view.scale,
+        h: c.h / view.scale,
+      }
+    : vp
   const k = dpr * view.scale
   ctx.setTransform(k, 0, 0, k, dpr * view.x, dpr * view.y)
   const mv = opts.moving
@@ -336,15 +376,16 @@ export function renderScene(ctx: CanvasRenderingContext2D, objects: Obj[], view:
     const bb = bboxOf(o)
     const moved = mv && mv.ids.has(o.id)
     const test = moved ? { x: bb.x + mv.dx, y: bb.y + mv.dy, w: bb.w, h: bb.h } : bb
-    if (!rectsIntersect(test, vp)) continue
+    if (!rectsIntersect(test, vp) || !rectsIntersect(test, query)) continue
     if (moved) {
       ctx.save()
       ctx.translate(mv!.dx, mv!.dy)
-      drawObject(ctx, o, opts.getImg)
+      drawObject(ctx, o, opts.getImg, true, effects)
       ctx.restore()
-    } else drawObject(ctx, o, opts.getImg)
+    } else drawObject(ctx, o, opts.getImg, true, effects)
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0)
+  if (clipped) ctx.restore()
 }
 
 /** Screen-space handle positions for a selected object (8 resize + rotate). */

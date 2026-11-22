@@ -20,6 +20,8 @@ export interface HandFrame {
   handedness: 'Left' | 'Right' | ''
   /** timestamp of the detection */
   t: number
+  /** estimated age of the presented camera frame at detection time (ms) */
+  captureAgeMs?: number
 }
 
 export type RawGesture = 'pinch' | 'peace' | 'palm' | 'point' | 'none'
@@ -123,12 +125,15 @@ export interface GestureTarget {
   pointerMove(p: Pt): void
   pointerUp(trimPts?: number): void
   panBy(dx: number, dy: number): void
-  setCursor(p: Pt | null, mode?: CursorMode): void
+  setCursor(p: Pt | null, mode?: CursorMode, confidence?: number): void
+  flashClick?(): void
   selectAt(p: Pt, cluster: boolean): boolean
   tap(p: Pt): void
 }
 
 const LOST_MS = 220
+const STALE_MS = 250
+const CLICK_DEBOUNCE_MS = 120
 const CURSOR_HIDE_MS = 500
 const PINCH_COMMIT_MS = 110
 const PINCH_COMMIT_PX = 18
@@ -165,7 +170,10 @@ export class GestureController {
   private prevPan: Pt | null = null
   private lastTap: { t: number; p: Pt } | null = null
   private uiEl: HTMLElement | null = null
+  private hoverEl: HTMLElement | null = null
   private uiPinch: HTMLElement | null = null
+  private lastClickAt = 0
+  private confidence = 1
   private thumbNear = false
   private lastThumbTap = 0
 
@@ -227,19 +235,19 @@ export class GestureController {
     const tip = this.toScreen(frame.lm[8])
     const cur = this.cursorFilter.filter(tip.x, tip.y, dt)
     this.cursorShown = true
-    metrics.markCursorLatency(Math.max(0, t - frame.t))
+    this.confidence = frame.score
 
     if (frame.score < LOW_CONFIDENCE) {
       if (this.state !== 'LOW_CONFIDENCE') {
         this.setState('LOW_CONFIDENCE', frame.score)
         this.endSession(t, cur, true)
       }
-      this.target.setCursor(cur, 'hover')
+      this.target.setCursor(cur, 'hover', this.confidence)
       return
     }
 
     if (this.state === 'REACQUIRING' && t - this.reacquireAt < REACQUIRE_MS) {
-      this.target.setCursor(cur, 'hover')
+      this.target.setCursor(cur, 'hover', this.confidence)
       return
     }
     if (this.state !== 'TRACKING') this.setState('TRACKING', frame.score)
@@ -250,13 +258,19 @@ export class GestureController {
     const prev = this.stab.stable
     const g = this.stab.update(gesture)
     this.uiEl = this.findUi(cur)
+    this.setHover(this.uiEl)
 
     if (g === 'pinch' && this.uiEl && prev !== 'pinch') this.uiPinch = this.uiEl
     if (g !== 'pinch' && this.uiPinch) {
       const el = this.uiPinch
       this.uiPinch = null
-      if (el.isConnected) el.click()
-      this.onGesture?.('UI click')
+      // Only click if the pinch is released over the same control it started on.
+      if (el.isConnected && this.findUi(cur) === el && t - this.lastClickAt > CLICK_DEBOUNCE_MS) {
+        this.lastClickAt = t
+        el.click()
+        this.target.flashClick?.()
+        this.onGesture?.('UI click')
+      }
     }
 
     // Transitions are edge-triggered, so a held pose cannot re-fire the gesture.
@@ -272,6 +286,16 @@ export class GestureController {
     this.frame(g, t, cur, frame, dt)
   }
 
+  /** Called from the engine's rAF loop: no stale coordinates may keep drawing alive. */
+  tick(now: number) {
+    if (!this.cursorShown || now - this.lastSeen <= STALE_MS) return
+    if (this.active !== 'none' || this.session || this.uiPinch) {
+      this.endSession(now, null, false)
+      this.setState('TRACKING_LOST')
+      this.onGesture?.('No hand')
+    }
+  }
+
   releaseAll() {
     this.endSession(performance.now(), null, false)
     this.setState('TRACKING_LOST')
@@ -284,6 +308,7 @@ export class GestureController {
     this.stab.reset()
     this.prevPan = null
     this.uiPinch = null
+    this.setHover(null)
     if (!keepCursor) {
       this.target.setCursor(null)
       this.cursorShown = false
@@ -316,6 +341,14 @@ export class GestureController {
     if (!el || el.tagName === 'CANVAS') return null
     const hit = el.closest('button, input, select, textarea, a, label, [role="button"], .surface')
     return hit instanceof HTMLElement ? hit : null
+  }
+
+  /** The element under the finger gets a subtle ring so a pinch has a visible target. */
+  private setHover(el: HTMLElement | null) {
+    if (el === this.hoverEl) return
+    this.hoverEl?.classList.remove('ui-hover-target')
+    this.hoverEl = el
+    el?.classList.add('ui-hover-target')
   }
 
   private detectThumb(f: HandFrame, t: number, cur: Pt) {
@@ -354,6 +387,9 @@ export class GestureController {
   }
 
   private tapped(p: Pt, t: number) {
+    if (t - this.lastClickAt < CLICK_DEBOUNCE_MS) return
+    this.lastClickAt = t
+    this.target.flashClick?.()
     const last = this.lastTap
     if (last && t - last.t < DOUBLE_TAP_MS && Math.hypot(p.x - last.p.x, p.y - last.p.y) < DOUBLE_TAP_PX) {
       this.lastTap = null
@@ -367,14 +403,14 @@ export class GestureController {
 
   private frame(g: RawGesture, t: number, cur: Pt, f: HandFrame, dt: number) {
     if (this.uiPinch) {
-      this.target.setCursor(cur, 'ui')
+      this.target.setCursor(cur, 'ui', f.score)
       return
     }
     switch (g) {
       case 'pinch':
       case 'palm': {
         if (!this.writes(g) || !this.session) {
-          this.target.setCursor(cur, 'hover')
+          this.target.setCursor(cur, 'hover', this.confidence)
           return
         }
         const s = this.session
@@ -388,7 +424,7 @@ export class GestureController {
             s.committed = true
           }
         } else this.target.pointerMove(cur)
-        this.target.setCursor(cur, 'down')
+        this.target.setCursor(cur, 'down', f.score)
         return
       }
       case 'peace': {
@@ -397,11 +433,11 @@ export class GestureController {
         const mid = this.panFilter.filter((a.x + b.x) / 2, (a.y + b.y) / 2, dt)
         if (this.prevPan) this.target.panBy(mid.x - this.prevPan.x, mid.y - this.prevPan.y)
         this.prevPan = mid
-        this.target.setCursor(mid, 'pan')
+        this.target.setCursor(mid, 'pan', f.score)
         return
       }
       default:
-        this.target.setCursor(cur, 'hover')
+        this.target.setCursor(cur, 'hover', this.confidence)
     }
   }
 }
