@@ -94,6 +94,7 @@ function normalizeObj(o: Obj): Obj {
   const raw = o as unknown as Record<string, unknown>
   const out: Record<string, unknown> = { rot: 0, locked: false, group: null, ...raw }
   if (raw.type === 'stroke' && !out.tool) out.tool = 'pen'
+  if (raw.type === 'text' && !out.align) out.align = 'left'
   if (isShapeTool(raw.type as Tool)) {
     if (out.fill === undefined) out.fill = null
     if (out.sides === undefined) out.sides = 6
@@ -373,6 +374,13 @@ export class Engine {
 
   setStyle(patch: Partial<ToolStyle>) {
     this.styles[this.tool] = { ...this.styles[this.tool], ...patch }
+    if (patch.align && this.selection.size) {
+      const ids = this.selection
+      const next = this.page.objects.map((o) =>
+        ids.has(o.id) && o.type === 'text' ? { ...o, align: patch.align! } : o,
+      )
+      if (next.some((o, i) => o !== this.page.objects[i])) this.commit(next)
+    }
     this.invalidate(false, true)
     this.emit()
   }
@@ -815,6 +823,7 @@ export class Engine {
       size,
       color,
       opacity: 1,
+      align: this.styles.text.align ?? 'left',
       origin: strokes,
     }
     this.selection = new Set([t.id])
@@ -891,6 +900,7 @@ export class Engine {
       size: req.size,
       color: st.color,
       opacity: st.opacity,
+      align: st.align ?? 'left',
     }
     this.selection = new Set([t.id])
     this.commit([...this.page.objects, t])
@@ -1694,8 +1704,12 @@ export class Engine {
       } else if (o.type === 'image') {
         parts.push(`<image href="${o.src}" x="${o.x + ox}" y="${o.y + oy}" width="${o.w}" height="${o.h}"${rot}/>`)
       } else if (o.type === 'text') {
+        const align = o.align ?? 'left'
+        const w = textMetrics(o.text, o.size).w
+        const anchor = align === 'center' ? o.x + ox + w / 2 : align === 'right' ? o.x + ox + w : o.x + ox
+        const at = align === 'left' ? '' : ` text-anchor="${align}"`
         const lines = o.text.split('\n').map((line, i) =>
-          `<text x="${o.x + ox}" y="${o.y + oy + o.size + i * o.size * 1.28}" font-size="${o.size}" fill="${o.color}">${escapeXml(line)}</text>`,
+          `<text x="${anchor}" y="${o.y + oy + o.size + i * o.size * 1.28}" font-size="${o.size}" fill="${o.color}"${at}>${escapeXml(line)}</text>`,
         )
         parts.push(`<g${op}${rot}>${lines.join('')}</g>`)
       } else if (o.type === 'sticky') {

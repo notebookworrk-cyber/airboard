@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { COLORS, type EngineState, type EraserMode, type Tool } from '../engine/types'
+import { COLORS, type EngineState, type EraserMode, type TextAlign, type Tool } from '../engine/types'
 import { Icon, type IconName } from './Icons'
 
 interface Props {
   state: EngineState
   onTool: (t: Tool) => void
-  onStyle: (p: { color?: string; width?: number; opacity?: number; fill?: string | null }) => void
+  onStyle: (p: { color?: string; width?: number; opacity?: number; fill?: string | null; align?: TextAlign }) => void
   onImage: () => void
   onEraserMode: (m: EraserMode) => void
 }
@@ -228,6 +228,15 @@ function ToolSettings({ state, onStyle, onEraserMode }: Pick<Props, 'state' | 'o
         >
           Fill {style.fill ? 'on' : 'off'}
         </button>
+      )}
+      {tool === 'text' && (
+        <div className="segmented" role="group" aria-label="Text alignment">
+          {(['left', 'center', 'right'] as TextAlign[]).map((a) => (
+            <button key={a} data-active={(style.align ?? 'left') === a} onClick={() => onStyle({ align: a })}>
+              {a}
+            </button>
+          ))}
+        </div>
       )}
       <label className="slider-row">
         <span>{widthLabel}</span>

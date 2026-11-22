@@ -1,4 +1,4 @@
-import { LINE_HEIGHT, bboxOf, objectCenter, rectsIntersect, textFont } from './geometry'
+import { LINE_HEIGHT, bboxOf, objectCenter, rectsIntersect, textFont, textMetrics } from './geometry'
 import type { ImageObj, Obj, Pt, Rect, ShapeObj, StrokeObj, TextObj, View } from './types'
 
 export type ImageLookup = (o: ImageObj) => HTMLImageElement | null
@@ -211,9 +211,13 @@ function drawText(ctx: CanvasRenderingContext2D, o: TextObj) {
   ctx.fillStyle = o.color
   ctx.globalAlpha = o.opacity
   ctx.textBaseline = 'top'
+  const align = o.align ?? 'left'
+  ctx.textAlign = align
+  const w = textMetrics(o.text, o.size).w
+  const anchor = align === 'center' ? o.x + w / 2 : align === 'right' ? o.x + w : o.x
   const lh = o.size * LINE_HEIGHT
   const lines = o.text.split('\n')
-  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], o.x, o.y + i * lh + (lh - o.size) / 2)
+  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], anchor, o.y + i * lh + (lh - o.size) / 2)
 }
 
 function drawImage(ctx: CanvasRenderingContext2D, o: ImageObj, getImg: ImageLookup) {

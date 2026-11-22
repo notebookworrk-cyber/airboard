@@ -97,6 +97,8 @@ Synthetic document of committed strokes, dotted background, dev build:
 | Full-scene redraw, 1600 strokes | 45.5 ms/frame | 17.3 ms/frame (rare: only view/page changes) |
 | Clipped redraw, 1600 strokes | — | 1.3 ms/frame |
 
+A 5-minute active writing/erasing soak (synthetic 30 Hz input, alternating tools) averaged **16.65 ms/frame with p95 16.9 ms**; JS heap moved from ~14 MB to ~35 MB with GC sawtooth rather than monotonic growth.
+
 Hand-tracking FPS is not reported here: the embedded test browser denies camera permission on every origin. The 30 FPS tracking target must be verified with a real webcam; the dashboard gives the exact counter to read.
 
 ## Browser support

@@ -28,12 +28,16 @@ export type EraserMode = 'point' | 'stroke' | 'area'
 export type Background = 'white' | 'dark' | 'grid' | 'dotted' | 'custom'
 export type Theme = 'light' | 'dark'
 
+export type TextAlign = 'left' | 'center' | 'right'
+
 export interface ToolStyle {
   color: string
   width: number
   opacity: number
   /** shape fill; null means outline only */
   fill: string | null
+  /** text block alignment */
+  align?: TextAlign
 }
 
 interface BaseObj {
@@ -76,6 +80,7 @@ export interface TextObj extends BaseObj {
   size: number
   color: string
   opacity: number
+  align: TextAlign
   /** original ink kept so a conversion can be undone without the history stack */
   origin?: StrokeObj[]
 }
