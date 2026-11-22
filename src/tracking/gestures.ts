@@ -135,8 +135,10 @@ const LOST_MS = 220
 const STALE_MS = 250
 const CLICK_DEBOUNCE_MS = 120
 const CURSOR_HIDE_MS = 500
-const PINCH_COMMIT_MS = 110
-const PINCH_COMMIT_PX = 18
+// A real "quick" pinch is 200-400 ms; 110 ms made nearly every click become a hold.
+// Movement still starts ink immediately, so keeping the time generous costs no responsiveness.
+const PINCH_COMMIT_MS = 360
+const PINCH_COMMIT_PX = 14
 const DOUBLE_TAP_MS = 520
 const DOUBLE_TAP_PX = 70
 const LOW_CONFIDENCE = 0.55
@@ -260,7 +262,13 @@ export class GestureController {
     this.uiEl = this.findUi(cur)
     this.setHover(this.uiEl)
 
-    if (g === 'pinch' && this.uiEl && prev !== 'pinch') this.uiPinch = this.uiEl
+    // A pinch can begin anywhere and move onto a control: once it is over a control
+    // it belongs to the UI, never to the canvas. An already-committed stroke is kept.
+    if (g === 'pinch' && this.uiEl && !this.session?.committed) {
+      if (this.session) this.session = null
+      this.uiPinch = this.uiEl
+    }
+    if (this.uiPinch && this.uiEl === this.uiPinch) this.setUiValue(this.uiPinch, cur)
     if (g !== 'pinch' && this.uiPinch) {
       const el = this.uiPinch
       this.uiPinch = null
@@ -341,6 +349,27 @@ export class GestureController {
     if (!el || el.tagName === 'CANVAS') return null
     const hit = el.closest('button, input, select, textarea, a, label, [role="button"], .surface')
     return hit instanceof HTMLElement ? hit : null
+  }
+
+  /**
+   * A range input needs a drag, not a click. Map the finger position to the
+   * slider's value and fire React-compatible input/change events.
+   */
+  private setUiValue(el: HTMLElement, p: Pt) {
+    if (!(el instanceof HTMLInputElement) || el.type !== 'range') return
+    const r = el.getBoundingClientRect()
+    if (r.width < 1) return
+    const min = Number(el.min) || 0
+    const max = Number(el.max) || 100
+    const step = Number(el.step) || 1
+    const fraction = Math.max(0, Math.min(1, (p.x - r.left) / r.width))
+    let value = min + fraction * (max - min)
+    value = Math.round(value / step) * step
+    value = Math.max(min, Math.min(max, Number(value.toFixed(4))))
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(el, String(value))
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
   /** The element under the finger gets a subtle ring so a pinch has a visible target. */
