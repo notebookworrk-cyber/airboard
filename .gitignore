@@ -1,3 +1,10 @@
-node_modules
-dist
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.env
+.env.*
 *.local
+.DS_Store
+*.log
